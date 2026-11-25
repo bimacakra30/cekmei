@@ -53,9 +53,18 @@ async fn create(
         )));
     }
 
+    // Normalize & deduplicate IMEI list (per CEIRID API spec §7)
+    let mut unique_imeis: Vec<String> = Vec::new();
+    for raw in &body.imei_list {
+        let trimmed = raw.trim().to_string();
+        if !unique_imeis.contains(&trimmed) {
+            unique_imeis.push(trimmed);
+        }
+    }
+
     // Fetch service
     let service: Option<ServiceRow> = sqlx::query_as(
-        "SELECT service_id, service_name, CAST(sell_price AS CHAR) as sell_price, CAST(buy_price AS CHAR) as buy_price, is_active, api_provider FROM services WHERE service_id = ? LIMIT 1"
+        "SELECT service_id, service_name, CAST(sell_price AS CHAR) as sell_price, CAST(buy_price AS CHAR) as buy_price, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
     )
     .bind(&body.service_id)
     .fetch_optional(&state.db)
@@ -67,6 +76,14 @@ async fn create(
         return Err(AppError::BadRequest("Layanan sedang tidak tersedia".into()));
     }
 
+    let max_imeis = if service.api_type.as_deref() == Some("roamer") { 5 } else { 10 };
+    if unique_imeis.len() > max_imeis {
+        return Err(AppError::BadRequest(format!(
+            "Maksimal {} IMEI per order untuk layanan ini",
+            max_imeis
+        )));
+    }
+
     let sell_price: f64 = service.sell_price.parse().unwrap_or(0.0);
     let buy_price: f64 = service.buy_price.parse().unwrap_or(0.0);
 
@@ -74,7 +91,7 @@ async fn create(
         return Err(AppError::BadRequest("Harga layanan belum diatur oleh admin".into()));
     }
 
-    let imei_count = body.imei_list.len() as f64;
+    let imei_count = unique_imeis.len() as f64;
 
     // CEIR balance check
     if service.api_provider == "ceir" {
@@ -97,7 +114,7 @@ async fn create(
     }
 
     let order_id = crate::utils::id_generator::generate_order_id();
-    let imei_json = serde_json::to_string(&body.imei_list).unwrap_or_default();
+    let imei_json = serde_json::to_string(&unique_imeis).unwrap_or_default();
 
     // Reseller: direct order (no payment)
     if user.role == crate::models::user::UserRole::Reseller {
@@ -262,7 +279,7 @@ async fn list(
             "serviceId": o.service_id,
             "serviceName": o.service_name,
             "imeiList": imei_list,
-            "totalPrice": o.total_price,
+            "totalPrice": o.total_price.parse::<f64>().unwrap_or(0.0),
             "status": o.status,
             "ceirOrderId": o.ceir_order_id,
             "paymentId": o.payment_id,
@@ -271,8 +288,8 @@ async fn list(
             "qrisId": o.qris_id,
             "results": results,
             "isDirectOrder": o.is_direct_order,
-            "createdAt": o.created_at,
-            "completedAt": o.completed_at,
+            "createdAt": o.created_at.and_utc().to_rfc3339(),
+            "completedAt": o.completed_at.map(|d| d.and_utc().to_rfc3339()),
         })
     }).collect();
 
@@ -363,20 +380,20 @@ async fn history(
             "serviceId": r.service_id,
             "serviceName": r.service_name,
             "imeiList": imei_list,
-            "totalPrice": r.total_price,
+            "totalPrice": r.total_price.parse::<f64>().unwrap_or(0.0),
             "status": r.status,
             "dhruOrderId": r.dhru_order_id,
             "ceirOrderId": r.ceir_order_id,
             "roamerMonths": r.roamer_months,
             "statusNote": r.status_note,
-            "unitPrice": r.unit_price,
+            "unitPrice": r.unit_price.as_deref().and_then(|u| u.parse::<f64>().ok()),
             "paymentId": r.payment_id,
             "paymentType": r.payment_type,
             "paymentStatus": r.payment_status,
-            "confirmedAt": r.confirmed_at,
-            "completedAt": r.completed_at,
-            "createdAt": r.created_at,
-            "updatedAt": r.updated_at,
+            "confirmedAt": r.confirmed_at.map(|d| d.and_utc().to_rfc3339()),
+            "completedAt": r.completed_at.map(|d| d.and_utc().to_rfc3339()),
+            "createdAt": r.created_at.and_utc().to_rfc3339(),
+            "updatedAt": r.updated_at.and_utc().to_rfc3339(),
             "results": results,
             "isDirectOrder": r.is_direct_order,
             "adminNote": r.admin_note,
@@ -405,10 +422,10 @@ async fn refresh_status(
     Path(order_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let row: Option<RefreshRow> = sqlx::query_as(
-        r#"SELECT o.order_id, o.user_id, o.status, o.ceir_order_id, o.roamer_months, o.status_note, CAST(o.results AS CHAR) as results,
+        r#"SELECT o.order_id, o.service_id, o.user_id, o.status, o.ceir_order_id, o.roamer_months, o.status_note, o.admin_note, CAST(o.results AS CHAR) as results,
                   s.api_type
            FROM orders o
-           LEFT JOIN services s ON s.service_name = o.service_name
+           LEFT JOIN services s ON s.service_id = o.service_id
            WHERE o.order_id = ? AND o.user_id = ?
            LIMIT 1"#,
     )
@@ -429,6 +446,7 @@ async fn refresh_status(
             "orderId": order.order_id,
             "status": order.status,
             "statusNote": order.status_note,
+            "adminNote": order.admin_note,
             "results": results,
             "final": true
         })));
@@ -441,16 +459,18 @@ async fn refresh_status(
             let order_status = ceir_status.get("order_status").and_then(|v| v.as_str()).unwrap_or("processing");
             let new_status = map_ceirid_status(order_status);
             let status_note_raw = ceir_status.get("status_note").and_then(|v| v.as_str()).unwrap_or("-");
-            let status_note = if status_note_raw == "-" { "Menunggu proses..." } else { status_note_raw };
+            let status_note = if status_note_raw == "-" || status_note_raw.is_empty() { "Menunggu proses..." } else { status_note_raw };
+            let admin_note = ceir_status.get("admin_note").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
 
-            if new_status != order.status || Some(status_note.to_string()) != order.status_note {
+            if new_status != order.status || Some(status_note.to_string()) != order.status_note || admin_note.is_some() {
                 let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
                 sqlx::query(&format!(
-                    "UPDATE orders SET status = ?, status_note = ?, completed_at = {} WHERE order_id = ?",
+                    "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), completed_at = {} WHERE order_id = ?",
                     completed
                 ))
                 .bind(&new_status)
                 .bind(status_note)
+                .bind(admin_note)
                 .bind(&order_id)
                 .execute(&state.db)
                 .await?;
@@ -460,6 +480,7 @@ async fn refresh_status(
                 "orderId": order.order_id,
                 "status": new_status,
                 "statusNote": status_note,
+                "adminNote": admin_note.or(order.admin_note.as_deref()),
                 "ceirStatus": order_status,
                 "final": new_status == "SUCCESS" || new_status == "FAILED"
             })));
@@ -469,8 +490,19 @@ async fn refresh_status(
     // CEIR check status poll
     if api_type == "ceir" {
         if let Some(ref ceir_id) = order.ceir_order_id {
-            let ceir_status = state.ceirid.get_order_status(ceir_id).await?;
+            let mut ceir_status = state.ceirid.get_order_status(ceir_id).await?;
             let result = ceir_status.get("result").cloned();
+
+            if let Some(obj) = ceir_status.as_object_mut() {
+                if !obj.contains_key("service_id") {
+                    if let Ok(sid) = order.service_id.parse::<i64>() {
+                        obj.insert("service_id".to_string(), json!(sid));
+                    }
+                }
+                if !obj.contains_key("ceir_order_id") {
+                    obj.insert("ceir_order_id".to_string(), json!(ceir_id));
+                }
+            }
 
             if result.is_some() && order.results.is_none() {
                 sqlx::query(
@@ -486,7 +518,8 @@ async fn refresh_status(
                 "orderId": order.order_id,
                 "status": "SUCCESS",
                 "ceirOrderStatus": ceir_status.get("status"),
-                "result": ceir_status.get("result"),
+                "result": result,
+                "results": ceir_status,
                 "final": true
             })));
         }
@@ -510,6 +543,7 @@ struct ServiceRow {
     buy_price: String,
     is_active: bool,
     api_provider: String,
+    api_type: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -560,11 +594,13 @@ struct HistoryRow {
 #[derive(sqlx::FromRow)]
 struct RefreshRow {
     order_id: String,
+    service_id: String,
     user_id: i32,
     status: String,
     ceir_order_id: Option<String>,
     roamer_months: Option<i8>,
     status_note: Option<String>,
+    admin_note: Option<String>,
     results: Option<String>,
     api_type: Option<String>,
 }

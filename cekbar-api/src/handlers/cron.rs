@@ -60,9 +60,11 @@ async fn expire_payments(state: &Arc<AppState>) -> Result<(), sqlx::Error> {
 }
 
 async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
+    // 1. Retry orders that have been paid (status = 'PENDING') but never submitted to CEIRID yet
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT order_id FROM orders \
          WHERE status = 'PENDING' AND is_manual_order = 0 \
+         AND (ceir_order_id IS NULL OR ceir_order_id = '') \
          AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE) \
          LIMIT 10"
     )
@@ -70,26 +72,74 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
-    if rows.is_empty() {
-        return Ok(());
+    if !rows.is_empty() {
+        tracing::info!("Cron: retrying {} unsubmitted pending orders", rows.len());
+
+        for (order_id,) in &rows {
+            tracing::info!("Re-processing pending order: {}", order_id);
+            match crate::services::order_processor::process_order_after_payment(state, order_id).await {
+                Ok(_) => tracing::info!("Re-processed order {} OK", order_id),
+                Err(e) => {
+                    tracing::error!("Re-process order {} failed: {}", order_id, e);
+                    let msg = format!("Retry gagal: {}", e);
+                    let _ = sqlx::query(
+                        "UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+                    )
+                    .bind(&msg[..msg.len().min(255)])
+                    .bind(order_id)
+                    .execute(&state.db)
+                    .await;
+                }
+            }
+        }
     }
 
-    tracing::info!("Cron: retrying {} stuck pending orders", rows.len());
+    // 2. Poll active Add Roamer orders (status IN ('PENDING', 'PROCESSING') with ceir_order_id) as fallback for missed webhooks
+    let roamer_rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT o.order_id, o.ceir_order_id, o.status, o.status_note \
+         FROM orders o \
+         LEFT JOIN services s ON s.service_id = o.service_id \
+         WHERE o.status IN ('PENDING', 'PROCESSING') AND o.is_manual_order = 0 \
+         AND o.ceir_order_id IS NOT NULL AND o.ceir_order_id != '' \
+         AND (s.api_type = 'roamer' OR o.roamer_months IS NOT NULL OR o.ceir_order_id LIKE 'CEIRID-MR-%') \
+         AND o.updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 MINUTE) \
+         LIMIT 20"
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
 
-    for (order_id,) in &rows {
-        tracing::info!("Re-processing pending order: {}", order_id);
-        match crate::services::order_processor::process_order_after_payment(state, order_id).await {
-            Ok(_) => tracing::info!("Re-processed order {} OK", order_id),
-            Err(e) => {
-                tracing::error!("Re-process order {} failed: {}", order_id, e);
-                let msg = format!("Retry gagal: {}", e);
-                let _ = sqlx::query(
-                    "UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ? AND status = 'PENDING'"
-                )
-                .bind(&msg[..msg.len().min(255)])
+    for (order_id, ceir_id, current_status, current_note) in &roamer_rows {
+        if let Ok(ceir_status) = state.ceirid.get_roamer_status(ceir_id).await {
+            let order_status = ceir_status.get("order_status").and_then(|v| v.as_str()).unwrap_or("processing");
+            let new_status = match order_status {
+                "pending" => "PENDING",
+                "processing" => "PROCESSING",
+                "success" => "SUCCESS",
+                "failed" => "FAILED",
+                _ => "PROCESSING",
+            };
+            let status_note_raw = ceir_status.get("status_note").and_then(|v| v.as_str()).unwrap_or("-");
+            let status_note = if status_note_raw == "-" || status_note_raw.is_empty() {
+                "Menunggu proses..."
+            } else {
+                status_note_raw
+            };
+            let admin_note = ceir_status.get("admin_note").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+
+            if new_status != current_status.as_str() || current_note.as_deref() != Some(status_note) || admin_note.is_some() {
+                let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
+                let _ = sqlx::query(&format!(
+                    "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), completed_at = {} WHERE order_id = ?",
+                    completed
+                ))
+                .bind(new_status)
+                .bind(status_note)
+                .bind(admin_note)
                 .bind(order_id)
                 .execute(&state.db)
                 .await;
+                tracing::info!("Cron: synced Roamer order {} ({}) -> {}", order_id, ceir_id, new_status);
             }
         }
     }

@@ -26,31 +26,78 @@ impl CeiridClient {
     }
 
     async fn fetch(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> AppResult<serde_json::Value> {
-        let url = format!("{}{}", self.base_url, path);
+        let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
+        let max_retries = if method == "GET" { 2 } else { 0 };
 
-        let mut req = match method {
-            "POST" => self.client.post(&url),
-            _ => self.client.get(&url),
-        };
+        for attempt in 0..=max_retries {
+            let mut req = match method {
+                "POST" => self.client.post(&url),
+                _ => self.client.get(&url),
+            };
 
-        req = req
-            .header("Content-Type", "application/json")
-            .header("X-API-Key", &self.api_key);
+            req = req.header("X-Api-Key", &self.api_key);
 
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
+            if let Some(ref b) = body {
+                req = req
+                    .header("Content-Type", "application/json")
+                    .json(b);
+            }
 
-        let res = req.send().await?;
+            let res = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    if method == "GET" && attempt < max_retries {
+                        tokio::time::sleep(Duration::from_millis(1000 * (1 << attempt))).await;
+                        continue;
+                    }
+                    return Err(AppError::Reqwest(e));
+                }
+            };
 
-        if !res.status().is_success() {
             let status = res.status();
-            let err_text = res.text().await.unwrap_or_default();
-            return Err(AppError::Internal(format!("CEIRID API error: {} {}", status, err_text)));
+            let raw_text = res.text().await.unwrap_or_default();
+            let json_body: serde_json::Value = serde_json::from_str(&raw_text).unwrap_or_else(|_| json!({}));
+
+            let has_error_code = json_body
+                .get("error_code")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.is_empty())
+                .unwrap_or(false);
+            let explicit_fail = json_body.get("success") == Some(&serde_json::Value::Bool(false))
+                || json_body.get("status") == Some(&serde_json::Value::Bool(false));
+
+            if !status.is_success() || has_error_code || explicit_fail {
+                let retryable = status.as_u16() == 500 || status.as_u16() == 503;
+                if method == "GET" && retryable && attempt < max_retries {
+                    tokio::time::sleep(Duration::from_millis(1000 * (1 << attempt))).await;
+                    continue;
+                }
+
+                let error_code = json_body
+                    .get("error_code")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("CEIRID_ERROR");
+                let message = json_body
+                    .get("message")
+                    .or_else(|| json_body.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| if raw_text.is_empty() { "CEIRID API error" } else { &raw_text });
+
+                tracing::error!(
+                    "[CEIRID] {} {} failed (HTTP {}, code={}): {}",
+                    method, path, status, error_code, message
+                );
+                return Err(AppError::Internal(format!("[{}] {}", error_code, message)));
+            }
+
+            if let Some(inner) = json_body.get("data") {
+                return Ok(inner.clone());
+            }
+
+            return Ok(json_body);
         }
 
-        let data: serde_json::Value = res.json().await?;
-        Ok(data)
+        Err(AppError::Internal("CEIRID API retry exhausted".into()))
     }
 
     pub async fn validate_api_key(&self) -> AppResult<serde_json::Value> {
@@ -77,16 +124,56 @@ impl CeiridClient {
         self.fetch("GET", &format!("/status?order_id={}", order_id), None).await
     }
 
-    pub async fn add_roamer(&self, imei: &str, months: i32) -> AppResult<serde_json::Value> {
-        let body = json!({
-            "imei": imei,
-            "months": months,
-        });
+    pub async fn add_roamer(
+        &self,
+        imeis: &[String],
+        service_id: i64,
+        months: i32,
+        expected_price: f64,
+    ) -> AppResult<serde_json::Value> {
+        let mut body = if imeis.len() <= 1 {
+            json!({
+                "imei": imeis.first().cloned().unwrap_or_default(),
+                "service_id": service_id,
+                "expected_price": expected_price.round() as i64,
+            })
+        } else {
+            json!({
+                "imeis": imeis,
+                "service_id": service_id,
+                "expected_price": expected_price.round() as i64,
+            })
+        };
+        if months > 0 {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("months".to_string(), json!(months));
+            }
+        }
         self.fetch("POST", "/roamer/add", Some(body)).await
     }
 
     pub async fn get_roamer_status(&self, order_id: &str) -> AppResult<serde_json::Value> {
         self.fetch("GET", &format!("/roamer/status?order_id={}", order_id), None).await
+    }
+
+    #[allow(dead_code)]
+    pub async fn get_roamer_orders(
+        &self,
+        page: u32,
+        limit: u32,
+        service_id: Option<i64>,
+        status: Option<&str>,
+    ) -> AppResult<serde_json::Value> {
+        let mut path = format!("/roamer/orders?page={}&limit={}", page, limit);
+        if let Some(sid) = service_id {
+            path.push_str(&format!("&service_id={}", sid));
+        }
+        if let Some(st) = status {
+            if !st.is_empty() {
+                path.push_str(&format!("&status={}", st));
+            }
+        }
+        self.fetch("GET", &path, None).await
     }
 }
 

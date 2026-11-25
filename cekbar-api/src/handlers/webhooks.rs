@@ -157,6 +157,10 @@ async fn ceir(
     };
 
     let order_id_val = d.get("order_id");
+    let numeric_id_str = d
+        .get("numeric_id")
+        .map(|v| v.to_string().trim_matches('"').to_string())
+        .unwrap_or_default();
     let status_val = d.get("status").and_then(|v| v.as_str()).unwrap_or("");
 
     if order_id_val.is_none() || status_val.is_empty() {
@@ -165,7 +169,7 @@ async fn ceir(
 
     // Test webhook
     let order_id_str = order_id_val.map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
-    if order_id_str == "0" {
+    if order_id_str == "0" || order_id_str == "CEIRID-MR-0" || numeric_id_str == "0" {
         return Ok(Json(json!({ "ok": true, "message": "Test acknowledged" })));
     }
 
@@ -197,12 +201,15 @@ async fn ceir(
         note_for_status(status_val).to_string()
     };
 
-    // Find order by ceir_order_id
+    // Find order by ceir_order_id (exact, suffix, or numeric_id)
     let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT order_id, status FROM orders WHERE ceir_order_id = ? OR ceir_order_id LIKE ? LIMIT 1"
+        "SELECT order_id, status FROM orders WHERE ceir_order_id = ? OR ceir_order_id LIKE ? OR (? != '' AND (ceir_order_id = ? OR ceir_order_id LIKE ?)) LIMIT 1"
     )
     .bind(&order_id_str)
     .bind(format!("%-{}", order_id_str))
+    .bind(&numeric_id_str)
+    .bind(&numeric_id_str)
+    .bind(format!("%-{}", numeric_id_str))
     .fetch_optional(&state.db)
     .await?;
 
@@ -214,47 +221,39 @@ async fn ceir(
         }
     };
 
-    // Skip if already final
+    // Skip if already final (§5 rule 7: never downgrade terminal status)
     if current_status == "SUCCESS" || current_status == "FAILED" {
         return Ok(Json(json!({ "ok": true, "message": "Already processed" })));
     }
 
-    // Build result data
-    let result_data = d.get("result").map(|r| {
-        json!({
-            "ceir_order_id": order_id_str,
-            "service_id": d.get("service_id"),
-            "imei": d.get("imei"),
-            "result": r,
-            "charged_amount": d.get("charged_amount"),
-            "refunded_amount": d.get("refunded_amount"),
-        })
+    let admin_note_opt = if admin_note.is_empty() { None } else { Some(admin_note) };
+
+    // Build result data from webhook payload (§5)
+    let results = json!({
+        "ceir_order_id": order_id_str,
+        "numeric_id": d.get("numeric_id"),
+        "service_id": d.get("service_id"),
+        "imei": d.get("imei"),
+        "status": status_val,
+        "admin_note": d.get("admin_note"),
+        "result": d.get("result"),
+        "charged_amount": d.get("charged_amount"),
+        "refunded_amount": d.get("refunded_amount"),
     });
 
     let completed = if status_val == "success" { "NOW()" } else { "NULL" };
 
-    if let Some(ref results) = result_data {
-        sqlx::query(&format!(
-            "UPDATE orders SET status = ?, status_note = ?, results = ?, completed_at = {} WHERE order_id = ?",
-            completed
-        ))
-        .bind(db_status)
-        .bind(&status_note)
-        .bind(serde_json::to_string(results).unwrap_or_default())
-        .bind(&local_order_id)
-        .execute(&state.db)
-        .await?;
-    } else {
-        sqlx::query(&format!(
-            "UPDATE orders SET status = ?, status_note = ?, completed_at = {} WHERE order_id = ?",
-            completed
-        ))
-        .bind(db_status)
-        .bind(&status_note)
-        .bind(&local_order_id)
-        .execute(&state.db)
-        .await?;
-    }
+    sqlx::query(&format!(
+        "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), results = ?, completed_at = {} WHERE order_id = ?",
+        completed
+    ))
+    .bind(db_status)
+    .bind(&status_note)
+    .bind(admin_note_opt)
+    .bind(serde_json::to_string(&results).unwrap_or_default())
+    .bind(&local_order_id)
+    .execute(&state.db)
+    .await?;
 
     tracing::info!("CEIR webhook: order {} updated to {} — {}", local_order_id, db_status, status_note);
 

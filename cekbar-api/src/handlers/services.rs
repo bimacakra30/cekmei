@@ -80,7 +80,7 @@ async fn list_public(
             "service_name": s.service_name,
             "group_name": s.group_name,
             "category": s.category,
-            "sell_price": s.sell_price,
+            "sell_price": s.sell_price.parse::<f64>().unwrap_or(0.0),
             "time_info": s.time_info,
             "info": s.info,
             "min_qty": s.min_qty,

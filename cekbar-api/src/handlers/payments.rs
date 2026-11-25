@@ -73,9 +73,9 @@ async fn get_payment(
         "paymentId": p.payment_id,
         "orderId": p.order_id,
         "serviceName": p.service_name,
-        "amount": p.amount,
-        "fee": p.fee,
-        "totalAmount": p.total_amount,
+        "amount": p.amount.parse::<f64>().unwrap_or(0.0),
+        "fee": p.fee.parse::<f64>().unwrap_or(0.0),
+        "totalAmount": p.total_amount.parse::<f64>().unwrap_or(0.0),
         "status": status,
         "createdAt": p.created_at.and_utc().to_rfc3339(),
         "expiresAt": p.expires_at.map(|dt| dt.and_utc().to_rfc3339()),
@@ -224,11 +224,15 @@ async fn sync_payment(
         }
     }
 
-    // Mark as LUNAS
-    sqlx::query("UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS' WHERE payment_id = ? AND status = 'MENUNGGU'")
+    // Mark as LUNAS (atomic guard so concurrent webhook + sync_payment cannot double-process)
+    let update_res = sqlx::query("UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS' WHERE payment_id = ? AND status = 'MENUNGGU'")
         .bind(&payment_id)
         .execute(&state.db)
         .await?;
+
+    if update_res.rows_affected() == 0 {
+        return Ok(Json(json!({ "status": "LUNAS", "synced": false, "message": "Status sudah final" })));
+    }
 
     sqlx::query("UPDATE orders SET status = 'PENDING' WHERE order_id = ? AND status = 'PENDING_PAYMENT'")
         .bind(&p.order_id)

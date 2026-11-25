@@ -52,7 +52,7 @@ export function parseIMEIList(text: string): {
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
-  const valid = lines.filter(isValidIMEI);
+  const valid = [...new Set(lines.filter(isValidIMEI))];
   const invalid = lines.filter((l) => !isValidIMEI(l));
 
   return { all: lines, valid, invalid };

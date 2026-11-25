@@ -8,7 +8,7 @@ pub async fn process_order_after_payment(
     order_id: &str,
 ) -> AppResult<()> {
     let order: Option<OrderRow> = sqlx::query_as(
-        "SELECT order_id, service_id, service_name, CAST(imei_list AS CHAR) as imei_list, status FROM orders WHERE order_id = ?"
+        "SELECT order_id, service_id, service_name, CAST(imei_list AS CHAR) as imei_list, status, ceir_order_id FROM orders WHERE order_id = ?"
     )
     .bind(order_id)
     .fetch_optional(&state.db)
@@ -24,6 +24,11 @@ pub async fn process_order_after_payment(
 
     if order.status != "PENDING" {
         tracing::info!("[ProcessOrder] Order {}: status={}, not PENDING — skip", order_id, order.status);
+        return Ok(());
+    }
+
+    if order.ceir_order_id.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+        tracing::info!("[ProcessOrder] Order {}: already submitted to CEIR (ceir_order_id={:?}) — skip", order_id, order.ceir_order_id);
         return Ok(());
     }
 
@@ -90,21 +95,47 @@ pub async fn process_order_after_payment(
 
     // CEIR check
     if api_type == "ceir" {
-        tracing::info!("[ProcessOrder] Order {}: CEIR check, service_id={}, {} IMEIs", order_id, api_service_id, imei_list.len());
+        let claim = sqlx::query(
+            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+        )
+        .bind(order_id)
+        .execute(&state.db)
+        .await?;
 
-        sqlx::query("UPDATE orders SET status = 'PROCESSING' WHERE order_id = ?")
-            .bind(order_id)
-            .execute(&state.db)
-            .await?;
+        if claim.rows_affected() == 0 {
+            tracing::info!("[ProcessOrder] Order {}: already claimed by another task — skip", order_id);
+            return Ok(());
+        }
+
+        tracing::info!("[ProcessOrder] Order {}: CEIR check, service_id={}, {} IMEIs", order_id, api_service_id, imei_list.len());
 
         match state.ceirid.create_order(&api_service_id, &imei_list).await {
             Ok(result) => {
-                let ceir_order_id = result.get("order_id").and_then(|v| v.as_str()).unwrap_or("");
+                let ceir_order_id = result
+                    .get("order_id")
+                    .or_else(|| result.get("ceir_order_id"))
+                    .map(|v| match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        serde_json::Value::Number(n) => n.to_string(),
+                        _ => String::new(),
+                    })
+                    .unwrap_or_default();
+                let mut stored = result.clone();
+                if let Some(obj) = stored.as_object_mut() {
+                    if !obj.contains_key("service_id") {
+                        if let Ok(sid) = api_service_id.parse::<i64>() {
+                            obj.insert("service_id".to_string(), serde_json::json!(sid));
+                        }
+                    }
+                    if !obj.contains_key("ceir_order_id") && !ceir_order_id.is_empty() {
+                        obj.insert("ceir_order_id".to_string(), serde_json::json!(&ceir_order_id));
+                    }
+                }
                 sqlx::query(
                     "UPDATE orders SET status = 'SUCCESS', ceir_order_id = ?, results = ?, completed_at = NOW() WHERE order_id = ?"
                 )
-                .bind(ceir_order_id)
-                .bind(serde_json::to_string(&result).unwrap_or_default())
+                .bind(&ceir_order_id)
+                .bind(serde_json::to_string(&stored).unwrap_or_default())
                 .bind(order_id)
                 .execute(&state.db)
                 .await?;
@@ -126,25 +157,65 @@ pub async fn process_order_after_payment(
 
     // Roamer
     if api_type == "roamer" {
-        let imei = imei_list.first().cloned().unwrap_or_default();
-        tracing::info!("[ProcessOrder] Order {}: Roamer, service_id={}, IMEI={}", order_id, api_service_id, imei);
+        if imei_list.is_empty() {
+            return Err(AppError::BadRequest("Daftar IMEI kosong".into()));
+        }
 
-        sqlx::query("UPDATE orders SET status = 'PROCESSING' WHERE order_id = ?")
-            .bind(order_id)
-            .execute(&state.db)
-            .await?;
+        let claim = sqlx::query(
+            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+        )
+        .bind(order_id)
+        .execute(&state.db)
+        .await?;
 
-        // Fetch service list to get months/cost
-        let service_list = state.ceirid.fetch_service_list().await?;
+        if claim.rows_affected() == 0 {
+            tracing::info!("[ProcessOrder] Order {}: already claimed by another task — skip", order_id);
+            return Ok(());
+        }
+
+        tracing::info!(
+            "[ProcessOrder] Order {}: Roamer, service_id={}, {} IMEI(s)",
+            order_id,
+            api_service_id,
+            imei_list.len()
+        );
+
+        // Fetch service list to get latest months/cost (per CEIRID API spec §2.6 & §4.7)
+        let service_list = match state.ceirid.fetch_service_list().await {
+            Ok(list) => list,
+            Err(e) => {
+                let msg = format!("Gagal cek layanan Roamer: {}", e);
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+                    .bind(&msg[..msg.len().min(255)])
+                    .bind(order_id)
+                    .execute(&state.db)
+                    .await?;
+                return Err(e);
+            }
+        };
         let target_id: i64 = api_service_id.parse().unwrap_or(0);
 
-        let roamer_service = service_list.as_array()
-            .and_then(|arr| arr.iter().find(|s| s.get("service_id").and_then(|v| v.as_i64()) == Some(target_id)));
+        let services_arr = service_list
+            .get("data")
+            .and_then(|d| d.as_array())
+            .or_else(|| service_list.as_array());
+
+        let roamer_service = services_arr.and_then(|arr| {
+            arr.iter().find(|s| {
+                s.get("service_id")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|st| st.parse().ok())))
+                    == Some(target_id)
+            })
+        });
 
         let (months, cost) = match roamer_service {
             Some(s) => (
-                s.get("months").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-                s.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                s.get("months")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|st| st.parse().ok())))
+                    .unwrap_or_else(|| if order.service_name.contains('3') { 3 } else { 1 }) as i32,
+                s.get("cost")
+                    .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|st| st.parse().ok())))
+                    .unwrap_or(0.0),
             ),
             None => {
                 sqlx::query("UPDATE orders SET status = 'FAILED', status_note = 'Layanan Roamer sedang tidak tersedia di provider' WHERE order_id = ?")
@@ -155,11 +226,52 @@ pub async fn process_order_after_payment(
             }
         };
 
-        match state.ceirid.add_roamer(&imei, months).await {
+        // Keep local buy_price in sync if provider price changed
+        if cost > 0.0 {
+            let _ = sqlx::query("UPDATE services SET buy_price = ?, last_synced_at = NOW() WHERE service_id = ?")
+                .bind(cost)
+                .bind(&order.service_id)
+                .execute(&state.db)
+                .await;
+        }
+
+        match state.ceirid.add_roamer(&imei_list, target_id, months, cost).await {
             Ok(result) => {
-                let ceir_order_id = result.get("order_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                // Verify per-IMEI creation if orders[] array is present
+                if let Some(orders_arr) = result.get("orders").and_then(|v| v.as_array()) {
+                    let any_ok = orders_arr.iter().any(|item| item.get("ok").and_then(|v| v.as_bool()).unwrap_or(true));
+                    if !any_ok {
+                        let first_err = orders_arr
+                            .first()
+                            .and_then(|item| item.get("message").or_else(|| item.get("error")).or_else(|| item.get("status_note")))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Gagal membuat order Add Roamer di provider");
+                        let msg = format!("Gagal: {}", first_err);
+                        sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+                            .bind(&msg[..msg.len().min(255)])
+                            .bind(order_id)
+                            .execute(&state.db)
+                            .await?;
+                        return Err(AppError::Internal(first_err.to_string()));
+                    }
+                }
+
+                let ceir_order_id = result
+                    .get("order_id")
+                    .or_else(|| result.get("ceir_order_id"))
+                    .map(|v| match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        serde_json::Value::Number(n) => n.to_string(),
+                        _ => String::new(),
+                    })
+                    .unwrap_or_default();
+
                 let status_note = result.get("status_note").and_then(|v| v.as_str()).unwrap_or("-");
-                let note = if status_note == "-" { "Menunggu proses..." } else { status_note };
+                let note = if status_note == "-" || status_note.is_empty() {
+                    "Menunggu proses..."
+                } else {
+                    status_note
+                };
 
                 sqlx::query(
                     "UPDATE orders SET ceir_order_id = ?, roamer_months = ?, unit_price = ?, status = 'PENDING', status_note = ? WHERE order_id = ?"
@@ -202,6 +314,7 @@ struct OrderRow {
     service_name: String,
     imei_list: String,
     status: String,
+    ceir_order_id: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]

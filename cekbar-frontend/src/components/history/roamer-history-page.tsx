@@ -100,6 +100,8 @@ function DetailModal({ order, onClose }: { order: HistoryOrder; onClose: () => v
         setCurrentOrder(prev => ({
           ...prev,
           status: data.status ?? prev.status,
+          statusNote: data.statusNote ?? prev.statusNote,
+          adminNote: data.adminNote ?? prev.adminNote,
         }));
         if (data.final && pollRef.current) {
           clearInterval(pollRef.current);

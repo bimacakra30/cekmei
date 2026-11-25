@@ -850,22 +850,41 @@ async fn sync_services(
         return Err(AppError::BadRequest("Tidak ada layanan dari API".into()));
     }
 
+    let existing_ids: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT service_id FROM services"
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .collect();
+
+    let mut inserted = 0usize;
+    let mut updated = 0usize;
+
     for svc in &flat {
+        if existing_ids.contains(&svc.service_id) {
+            updated += 1;
+        } else {
+            inserted += 1;
+        }
+        let default_category = if svc.api_type == "roamer" { "unblock-imei" } else { "cek-imei" };
         sqlx::query(
-            "INSERT INTO services (service_id, service_name, group_name, buy_price, time_info, \
+            "INSERT INTO services (service_id, service_name, group_name, category, buy_price, time_info, \
              min_qty, max_qty, custom_field_name, custom_field_regex, custom_field_maxlen, \
              allow_bulk, api_provider, api_service_id, api_type, last_synced_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ceir', ?, ?, NOW()) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ceir', ?, ?, NOW()) \
              ON DUPLICATE KEY UPDATE \
              service_name = VALUES(service_name), group_name = VALUES(group_name), \
+             category = COALESCE(category, VALUES(category)), \
              buy_price = VALUES(buy_price), time_info = VALUES(time_info), \
              min_qty = VALUES(min_qty), max_qty = VALUES(max_qty), \
              custom_field_name = VALUES(custom_field_name), custom_field_regex = VALUES(custom_field_regex), \
              custom_field_maxlen = VALUES(custom_field_maxlen), allow_bulk = VALUES(allow_bulk), \
-             api_service_id = VALUES(api_service_id), api_type = VALUES(api_type), \
+             api_provider = VALUES(api_provider), api_service_id = VALUES(api_service_id), api_type = VALUES(api_type), \
              last_synced_at = NOW()"
         )
         .bind(&svc.service_id).bind(&svc.service_name).bind(&svc.group_name)
+        .bind(default_category)
         .bind(svc.buy_price).bind(&svc.time_info)
         .bind(svc.min_qty).bind(&svc.max_qty)
         .bind(&svc.custom_field_name).bind(&svc.custom_field_regex).bind(svc.custom_field_maxlen)
@@ -887,7 +906,12 @@ async fn sync_services(
     let count = flat.len();
     Ok(Json(json!({
         "message": "Sinkronisasi berhasil",
-        "summary": { "totalFromApi": count, "synced": count },
+        "summary": {
+            "totalFromApi": count,
+            "synced": count,
+            "inserted": inserted,
+            "updated": updated,
+        },
         "account": account,
     })))
 }

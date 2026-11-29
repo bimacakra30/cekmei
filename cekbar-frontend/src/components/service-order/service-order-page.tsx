@@ -666,7 +666,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 <div>
                   <p className="text-sm font-semibold text-foreground mb-1">Status IMEI Wajib UNKNOWN</p>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Layanan Server / Unblock IMEI <span className="font-semibold text-red-500">hanya bisa memproses</span> IMEI
+                    Layanan Server <span className="font-semibold text-red-500">hanya bisa memproses</span> IMEI
                     dengan status CEIR <span className="font-semibold text-foreground">UNKNOWN</span>.
                     IMEI dengan status lain (Registered, Blacklisted, dll.) tidak dapat diproses dan{" "}
                     <span className="font-semibold text-red-500">tidak ada refund</span>.

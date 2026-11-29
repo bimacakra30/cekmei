@@ -49,7 +49,7 @@ const staticNavAfter: NavGroup[] = [
     title: "RIWAYAT PESANAN",
     items: [
       { label: "Riwayat Pesanan CEIR", href: "/riwayat/pesanan-ceir", icon: "History" },
-      { label: "Riwayat Add Roamer", href: "/riwayat/add-roamer", icon: "History" },
+      { label: "Riwayat Layanan Server", href: "/riwayat/layanan-server", icon: "History" },
     ],
   },
   {
@@ -99,7 +99,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   };
 
   useEffect(() => {
-    const CACHE_KEY = "sidebar_services";
+    const CACHE_KEY = "sidebar_services_v2";
     const CACHE_TTL = 5 * 60 * 1000;
 
     async function fetchServices() {
@@ -120,13 +120,18 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
 
           const grouped: Record<string, DbService[]> = {};
           for (const svc of data.services) {
-            if (!grouped[svc.group_name]) grouped[svc.group_name] = [];
-            grouped[svc.group_name].push(svc);
+            const rawGroup = svc.group_name || "Layanan";
+            const displayGroup =
+              rawGroup.toLowerCase().includes("unblock") || rawGroup.toLowerCase().includes("roamer")
+                ? "Layanan Server"
+                : rawGroup;
+            if (!grouped[displayGroup]) grouped[displayGroup] = [];
+            grouped[displayGroup].push(svc);
           }
 
           const categoryLabels: Record<string, string> = {
             "cek-imei": "Cek IMEI",
-            "unblock-imei": "Unblock IMEI",
+            "unblock-imei": "Layanan Server",
             "gsm-service": "GSM Service",
           };
 

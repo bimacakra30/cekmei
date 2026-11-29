@@ -38,8 +38,8 @@ const CATEGORY_CONFIG: Record<string, {
     bannerInfo: "Layanan pengecekan IMEI. Pastikan IMEI yang dimasukkan valid (15 digit).",
   },
   "unblock-imei": {
-    label: "Unblock IMEI",
-    breadcrumb: "UNBLOCK IMEI",
+    label: "Layanan Server",
+    breadcrumb: "LAYANAN SERVER",
     requiresAgreement: true,
     bannerInfo: "Penting: Dengan melanjutkan pemesanan, Anda dianggap telah membaca dan menyetujui Syarat & Ketentuan kami.",
   },

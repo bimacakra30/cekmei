@@ -21,7 +21,7 @@ export const navigation: NavGroup[] = [
     title: "PESAN LAYANAN",
     items: [
       { label: "Cek IMEI", href: "/layanan/cek-imei", icon: "Search", showOnlineStatus: true },
-      { label: "Unblock IMEI", href: "/layanan/unblock-imei", icon: "Smartphone", showOnlineStatus: true },
+      { label: "Layanan Server", href: "/layanan/unblock-imei", icon: "Smartphone", showOnlineStatus: true },
       { label: "GSM Service", href: "/layanan/gsm-service", icon: "Laptop", showOnlineStatus: true },
     ],
   },
@@ -64,6 +64,10 @@ export function getPageInfo(pathname: string): { title: string; subtitle: string
 
   if (pathname.startsWith("/saldo/invoice/")) {
     return { title: "Invoice Top Up", subtitle: "Bukti transaksi pengisian saldo" };
+  }
+
+  if (pathname === "/riwayat/add-roamer" || pathname === "/riwayat/layanan-server") {
+    return { title: "Riwayat Layanan Server", subtitle: "Semua riwayat pesanan Layanan Server" };
   }
 
   if (pathname === "/riwayat/topup") {

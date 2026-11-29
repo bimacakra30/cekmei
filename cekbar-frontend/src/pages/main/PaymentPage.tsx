@@ -17,6 +17,7 @@ import {
 import { CekbarIcon } from "@/components/ui/cekbar-logo";
 import { cn } from "@/lib/utils";
 import { formatRupiah, formatDate } from "@/lib/utils";
+import { isIosDevice, saveImageFromSrc } from "@/lib/save-image";
 import type { PaymentStatus } from "@/types";
 
 type PaymentData = {
@@ -192,28 +193,15 @@ export default function PaymentPage() {
     setTimeout(() => setCopiedField(null), 2000);
   }, []);
 
+  const isIos = isIosDevice();
+
   const handleDownloadQr = useCallback(async () => {
     if (!payment?.qrImage) return;
     const filename = `QRIS-${payment.orderId || payment.paymentId}.png`;
-    if (payment.qrImage.startsWith("data:")) {
-      const link = document.createElement("a");
-      link.href = payment.qrImage;
-      link.download = filename;
-      link.click();
-      return;
-    }
-    try {
-      const res = await fetch(payment.qrImage);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename;
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      window.open(payment.qrImage, "_blank", "noopener,noreferrer");
-    }
+    await saveImageFromSrc(payment.qrImage, filename, {
+      title: `QRIS Pembayaran — ${payment.serviceName}`,
+      preferShareOnIos: true,
+    });
   }, [payment]);
 
   if (loading) {
@@ -339,11 +327,17 @@ export default function PaymentPage() {
                 <button
                   type="button"
                   onClick={handleDownloadQr}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-border bg-card text-sm font-semibold text-foreground hover:bg-muted transition-colors mb-4 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-border bg-card text-sm font-semibold text-foreground hover:bg-muted transition-colors mb-2 cursor-pointer"
                 >
                   <Download size={14} />
-                  Unduh QR
+                  {isIos ? "Simpan QR ke Foto" : "Unduh QR"}
                 </button>
+                {isIos && (
+                  <p className="text-[11px] text-muted-foreground text-center mb-4">
+                    Pilih <strong>Simpan Gambar</strong> di menu bagikan (atau tekan lama QR) agar masuk ke Foto.
+                  </p>
+                )}
+                {!isIos && <div className="mb-2" />}
               </>
             ) : (
               <div className="w-64 h-64 bg-muted rounded-2xl flex items-center justify-center mb-4">

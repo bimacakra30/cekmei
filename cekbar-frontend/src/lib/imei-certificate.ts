@@ -1,5 +1,6 @@
 import { formatDate } from "@/lib/utils";
 import { getServiceLabel, isCeirResults, type CeirResultsData, type OrderResult } from "@/lib/ceir-helpers";
+import { saveImageBlob } from "@/lib/save-image";
 
 export type CertificateOrderInput = {
   orderId: string;
@@ -449,47 +450,20 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
 
 export async function downloadImeiCertificatePng(order: CertificateOrderInput): Promise<void> {
   const blob = await generateImeiCertificateBlob(order);
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `Cekbar-Bukti-${order.orderId}.png`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await saveImageBlob(blob, `Cekbar-Bukti-${order.orderId}.png`, {
+    title: `Bukti Cek IMEI — ${order.serviceName}`,
+    text: `Hasil pengecekan IMEI via cekbar.com (${order.orderId})`,
+    preferShareOnIos: true,
+  });
 }
 
 export async function shareImeiCertificatePng(
   order: CertificateOrderInput
 ): Promise<"shared" | "downloaded"> {
   const blob = await generateImeiCertificateBlob(order);
-  const filename = `Cekbar-Bukti-${order.orderId}.png`;
-  const file = new File([blob], filename, { type: "image/png" });
-
-  if (
-    typeof navigator !== "undefined" &&
-    typeof navigator.share === "function" &&
-    typeof navigator.canShare === "function" &&
-    navigator.canShare({ files: [file] })
-  ) {
-    try {
-      await navigator.share({
-        title: `Bukti Cek IMEI — ${order.serviceName}`,
-        text: `Hasil pengecekan IMEI via cekbar.com (${order.orderId})`,
-        files: [file],
-      });
-      return "shared";
-    } catch (err) {
-      // User cancelled share sheet — don't force download
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return "shared";
-      }
-    }
-  }
-
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return "downloaded";
+  return saveImageBlob(blob, `Cekbar-Bukti-${order.orderId}.png`, {
+    title: `Bukti Cek IMEI — ${order.serviceName}`,
+    text: `Hasil pengecekan IMEI via cekbar.com (${order.orderId})`,
+    forceShare: true,
+  });
 }

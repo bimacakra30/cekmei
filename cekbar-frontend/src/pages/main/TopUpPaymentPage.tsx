@@ -14,6 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { formatDate, formatRupiah } from "@/lib/utils";
+import { isIosDevice, saveImageFromSrc } from "@/lib/save-image";
 import { getTopupDetail, syncTopupStatus, type TopupRecord } from "@/lib/services";
 import { refreshAuth, updateCachedBalance } from "@/hooks/use-auth";
 
@@ -143,12 +144,14 @@ export default function TopUpPaymentPage() {
     setTimeout(() => setCopied(false), 1500);
   }
 
-  function handleDownloadQr() {
+  const isIos = isIosDevice();
+
+  async function handleDownloadQr() {
     if (!topup?.qrImage) return;
-    const link = document.createElement("a");
-    link.href = topup.qrImage;
-    link.download = `QRIS-${topup.topupId}.png`;
-    link.click();
+    await saveImageFromSrc(topup.qrImage, `QRIS-${topup.topupId}.png`, {
+      title: `QRIS Top Up Saldo — ${topup.topupId}`,
+      preferShareOnIos: true,
+    });
   }
 
   if (loading) {
@@ -300,10 +303,15 @@ export default function TopUpPaymentPage() {
                     className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-border text-sm font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
                   >
                     <Download size={14} />
-                    Unduh QR
+                    {isIos ? "Simpan QR ke Foto" : "Unduh QR"}
                   </button>
                 )}
               </div>
+              {isIos && topup.qrImage && (
+                <p className="text-[11px] text-muted-foreground text-center -mt-2">
+                  Tips iPhone: pilih <strong>Simpan Gambar</strong> di menu bagikan (atau tekan lama QR) agar langsung masuk ke Foto.
+                </p>
+              )}
             </>
           )}
 

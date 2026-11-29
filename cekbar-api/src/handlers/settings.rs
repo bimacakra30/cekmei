@@ -9,7 +9,7 @@ use crate::middleware::auth::CurrentUser;
 use crate::models::user::UserRole;
 use crate::AppState;
 
-const ALLOWED_KEYS: &[&str] = &["rate_limit", "max_imei_per_order"];
+const ALLOWED_KEYS: &[&str] = &["rate_limit", "max_imei_per_order", "low_ceir_balance_threshold"];
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -27,7 +27,7 @@ async fn get_settings(
     }
 
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT key_name, value FROM system_settings WHERE key_name IN ('rate_limit', 'max_imei_per_order')"
+        "SELECT key_name, value FROM system_settings WHERE key_name IN ('rate_limit', 'max_imei_per_order', 'low_ceir_balance_threshold')"
     )
     .fetch_all(&state.db)
     .await?;
@@ -36,6 +36,9 @@ async fn get_settings(
     for (k, v) in rows {
         settings.insert(k, v);
     }
+    settings
+        .entry("low_ceir_balance_threshold".to_string())
+        .or_insert_with(|| (crate::services::telegram::DEFAULT_LOW_CEIR_BALANCE_THRESHOLD as i64).to_string());
 
     Ok(Json(json!({ "settings": settings })))
 }
@@ -61,9 +64,17 @@ async fn upsert_settings(
             continue;
         }
         let val_str = match value {
-            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::String(s) => s.trim().to_string(),
             other => other.to_string(),
         };
+        if key == "low_ceir_balance_threshold" {
+            let parsed = val_str.parse::<i64>().map_err(|_| {
+                AppError::BadRequest("Batas minimal saldo CEIR harus berupa angka bulat".into())
+            })?;
+            if parsed < 0 {
+                return Err(AppError::BadRequest("Batas minimal saldo CEIR tidak boleh negatif".into()));
+            }
+        }
         sqlx::query(
             "INSERT INTO system_settings (key_name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)"
         )

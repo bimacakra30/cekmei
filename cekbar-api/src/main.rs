@@ -157,6 +157,9 @@ async fn main() {
             if let Err(e) = tg.set_webhook_with_secret(&webhook_url, &secret).await {
                 tracing::error!("Failed to set Telegram webhook: {}", e);
             }
+            if let Err(e) = tg.set_my_commands().await {
+                tracing::error!("Failed to set Telegram commands: {}", e);
+            }
         });
     }
 

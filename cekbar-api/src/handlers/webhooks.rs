@@ -347,13 +347,29 @@ async fn telegram_webhook(
         }
     }
 
+    let allowed_chat_id: i64 = state.config.telegram_chat_id.parse().unwrap_or(0);
+
+    // 1. Handle slash commands from authorized admin chat
+    if let Some(msg) = update.message {
+        if msg.chat.id != allowed_chat_id {
+            tracing::warn!("Telegram webhook: unauthorized message chat_id {}", msg.chat.id);
+            return Ok(Json(json!({ "ok": true })));
+        }
+        if let Some(text) = msg.text {
+            let trimmed = text.trim();
+            if trimmed.starts_with('/') {
+                handle_telegram_command(&state, msg.chat.id, trimmed).await;
+            }
+        }
+        return Ok(Json(json!({ "ok": true })));
+    }
+
+    // 2. Handle inline button callbacks
     let cb = match update.callback_query {
         Some(cb) => cb,
         None => return Ok(Json(json!({ "ok": true }))),
     };
 
-    // Verify sender is authorized admin
-    let allowed_chat_id: i64 = state.config.telegram_chat_id.parse().unwrap_or(0);
     if let Some(ref msg) = cb.message {
         if msg.chat.id != allowed_chat_id {
             tracing::warn!("Telegram webhook: unauthorized chat_id {}", msg.chat.id);
@@ -374,16 +390,17 @@ async fn telegram_webhook(
     let action = parts[0];
     let order_id = parts[1];
 
-    // Verify order exists and is manual
-    let row: Option<(String, String, bool, String, String)> = sqlx::query_as(
-        "SELECT o.order_id, o.status, o.is_manual_order, o.service_name, u.username \
+    // Fetch full order details so IMEI, method, role, and total stay visible across edits
+    let row: Option<(String, String, bool, String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT o.order_id, o.status, o.is_manual_order, o.service_name, o.payment_method, \
+         CAST(o.imei_list AS CHAR), CAST(o.total_price AS CHAR), u.username, u.role \
          FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = ? LIMIT 1"
     )
     .bind(order_id)
     .fetch_optional(&state.db)
     .await?;
 
-    let (oid, current_status, is_manual, service_name, username) = match row {
+    let (oid, current_status, is_manual, service_name, payment_method, imei_json, total_price_str, username, user_role) = match row {
         Some(r) => r,
         None => {
             let _ = state.telegram.answer_callback(&cb.id, "Order tidak ditemukan").await;
@@ -396,7 +413,13 @@ async fn telegram_webhook(
         return Ok(Json(json!({ "ok": true })));
     }
 
+    let imei_list: Vec<String> = serde_json::from_str(&imei_json).unwrap_or_default();
+    let total_price: f64 = total_price_str.parse().unwrap_or(0.0);
     let now = chrono::Utc::now().naive_utc();
+
+    use crate::services::telegram::{
+        format_manual_order_message, format_price, InlineButton,
+    };
 
     match action {
         "process" => {
@@ -417,31 +440,32 @@ async fn telegram_webhook(
 
             let _ = state.telegram.answer_callback(&cb.id, "✅ Order diproses").await;
 
-            // Update message with new buttons
             if let Some(m) = msg {
-                let text = format!(
-                    "🔄 <b>Order Sedang Diproses</b>\n\n\
-                     📋 Order ID: <code>{}</code>\n\
-                     👤 User: <b>{}</b>\n\
-                     🛠 Layanan: {}\n\n\
-                     ⚙️ Status: <b>PROCESSING</b>",
-                    oid, username, service_name
+                let text = format_manual_order_message(
+                    "🔄 <b>Order Sedang Diproses</b>",
+                    "⚙️ Status: <b>PROCESSING</b>",
+                    &oid,
+                    &username,
+                    &user_role,
+                    &service_name,
+                    &payment_method,
+                    &imei_list,
+                    total_price,
+                    None,
                 );
 
                 let buttons = vec![vec![
-                    crate::services::telegram::InlineButton {
+                    InlineButton {
                         text: "✅ Selesai".into(),
                         callback_data: format!("success:{}", oid),
                     },
-                    crate::services::telegram::InlineButton {
+                    InlineButton {
                         text: "❌ Gagal".into(),
-                        callback_data: format!("fail:{}", oid),
+                        callback_data: format!("confirm_fail:{}", oid),
                     },
                 ]];
 
-                let _ = state.telegram.edit_message(
-                    m.chat.id, m.message_id, &text, Some(buttons)
-                ).await;
+                let _ = state.telegram.edit_message(m.chat.id, m.message_id, &text, Some(buttons)).await;
             }
         }
         "success" => {
@@ -463,15 +487,127 @@ async fn telegram_webhook(
             let _ = state.telegram.answer_callback(&cb.id, "✅ Order selesai").await;
 
             if let Some(m) = msg {
-                let text = format!(
-                    "✅ <b>Order Selesai</b>\n\n\
-                     📋 Order ID: <code>{}</code>\n\
-                     👤 User: <b>{}</b>\n\
-                     🛠 Layanan: {}\n\n\
-                     🎉 Status: <b>SUCCESS</b>",
-                    oid, username, service_name
+                let text = format_manual_order_message(
+                    "✅ <b>Order Selesai</b>",
+                    "🎉 Status: <b>SUCCESS</b>",
+                    &oid,
+                    &username,
+                    &user_role,
+                    &service_name,
+                    &payment_method,
+                    &imei_list,
+                    total_price,
+                    None,
                 );
                 let _ = state.telegram.edit_message(m.chat.id, m.message_id, &text, None).await;
+            }
+        }
+        "confirm_fail" => {
+            if current_status == "SUCCESS" || current_status == "FAILED" {
+                let _ = state.telegram.answer_callback(&cb.id, &format!("Status sudah {}", current_status)).await;
+                return Ok(Json(json!({ "ok": true })));
+            }
+
+            let _ = state.telegram.answer_callback(&cb.id, "Konfirmasi pembatalan order").await;
+
+            if let Some(m) = msg {
+                let refund_warn = if payment_method == "BALANCE" {
+                    format!(
+                        "⚠️ <b>Konfirmasi:</b> Yakin tandai <b>GAGAL</b>?\n💸 Saldo <b>{}</b> akan otomatis dikembalikan ke akun user.",
+                        format_price(total_price)
+                    )
+                } else {
+                    "⚠️ <b>Konfirmasi:</b> Yakin tandai order ini sebagai <b>GAGAL</b>?".to_string()
+                };
+
+                let status_line = if current_status == "PROCESSING" {
+                    "⚙️ Status saat ini: <b>PROCESSING</b>"
+                } else {
+                    "⏳ Status saat ini: <b>PENDING</b>"
+                };
+
+                let text = format_manual_order_message(
+                    "⚠️ <b>Konfirmasi Order Gagal</b>",
+                    status_line,
+                    &oid,
+                    &username,
+                    &user_role,
+                    &service_name,
+                    &payment_method,
+                    &imei_list,
+                    total_price,
+                    Some(&refund_warn),
+                );
+
+                let buttons = vec![vec![
+                    InlineButton {
+                        text: "✅ Ya, Tandai Gagal".into(),
+                        callback_data: format!("fail:{}", oid),
+                    },
+                    InlineButton {
+                        text: "↩️ Batal".into(),
+                        callback_data: format!("cancel_fail:{}", oid),
+                    },
+                ]];
+
+                let _ = state.telegram.edit_message(m.chat.id, m.message_id, &text, Some(buttons)).await;
+            }
+        }
+        "cancel_fail" => {
+            let _ = state.telegram.answer_callback(&cb.id, "Dibatalkan").await;
+
+            if let Some(m) = msg {
+                let (header, status_line, buttons) = if current_status == "PROCESSING" {
+                    (
+                        "🔄 <b>Order Sedang Diproses</b>",
+                        "⚙️ Status: <b>PROCESSING</b>",
+                        Some(vec![vec![
+                            InlineButton {
+                                text: "✅ Selesai".into(),
+                                callback_data: format!("success:{}", oid),
+                            },
+                            InlineButton {
+                                text: "❌ Gagal".into(),
+                                callback_data: format!("confirm_fail:{}", oid),
+                            },
+                        ]]),
+                    )
+                } else if current_status == "PENDING" {
+                    (
+                        "🔔 <b>Order Manual Baru</b>",
+                        "⏳ Status: <b>PENDING</b>",
+                        Some(vec![vec![
+                            InlineButton {
+                                text: "▶️ Mulai Proses".into(),
+                                callback_data: format!("process:{}", oid),
+                            },
+                            InlineButton {
+                                text: "❌ Gagal".into(),
+                                callback_data: format!("confirm_fail:{}", oid),
+                            },
+                        ]]),
+                    )
+                } else {
+                    (
+                        "ℹ️ <b>Status Order</b>",
+                        if current_status == "SUCCESS" { "🎉 Status: <b>SUCCESS</b>" } else { "💔 Status: <b>FAILED</b>" },
+                        None,
+                    )
+                };
+
+                let text = format_manual_order_message(
+                    header,
+                    status_line,
+                    &oid,
+                    &username,
+                    &user_role,
+                    &service_name,
+                    &payment_method,
+                    &imei_list,
+                    total_price,
+                    None,
+                );
+                let _ = state.telegram.edit_message(m.chat.id, m.message_id, &text, buttons).await;
             }
         }
         "fail" => {
@@ -504,16 +640,31 @@ async fn telegram_webhook(
 
             state.broadcast_order_by_id(&oid, refunded).await;
 
-            let _ = state.telegram.answer_callback(&cb.id, "❌ Order ditandai gagal").await;
+            let _ = state.telegram.answer_callback(
+                &cb.id,
+                if refunded { "❌ Order gagal & saldo dikembalikan" } else { "❌ Order ditandai gagal" },
+            ).await;
 
             if let Some(m) = msg {
-                let text = format!(
-                    "❌ <b>Order Gagal</b>\n\n\
-                     📋 Order ID: <code>{}</code>\n\
-                     👤 User: <b>{}</b>\n\
-                     🛠 Layanan: {}\n\n\
-                     💔 Status: <b>FAILED</b>",
-                    oid, username, service_name
+                let refund_footer = if refunded {
+                    Some(format!(
+                        "💸 <i>Saldo <b>{}</b> otomatis dikembalikan ke akun user.</i>",
+                        format_price(total_price)
+                    ))
+                } else {
+                    None
+                };
+                let text = format_manual_order_message(
+                    "❌ <b>Order Gagal</b>",
+                    "💔 Status: <b>FAILED</b>",
+                    &oid,
+                    &username,
+                    &user_role,
+                    &service_name,
+                    &payment_method,
+                    &imei_list,
+                    total_price,
+                    refund_footer.as_deref(),
                 );
                 let _ = state.telegram.edit_message(m.chat.id, m.message_id, &text, None).await;
             }
@@ -524,4 +675,352 @@ async fn telegram_webhook(
     }
 
     Ok(Json(json!({ "ok": true })))
+}
+
+// ── Telegram Admin Slash Commands ──────────────────────────────────────
+
+async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: &str) {
+    use crate::services::telegram::{
+        escape_html, format_manual_order_message, format_price, format_rupiah_i64, InlineButton,
+    };
+
+    let mut split = raw_text.splitn(2, char::is_whitespace);
+    let cmd_raw = split.next().unwrap_or("");
+    let cmd = cmd_raw.split('@').next().unwrap_or("").to_lowercase();
+    let rest = split.next().unwrap_or("").trim();
+
+    match cmd.as_str() {
+        "/start" | "/help" => {
+            let help = "🤖 <b>Cekbar Admin Bot</b>\n\n\
+                Perintah yang tersedia:\n\
+                • <code>/stats</code> — Ringkasan omzet, order, top up & saldo hari ini\n\
+                • <code>/pending</code> — Daftar order manual yang belum selesai\n\
+                • <code>/saldo username</code> — Cek saldo & profil user\n\
+                • <code>/topup username nominal catatan</code> — Top up saldo manual\n\
+                <i>Contoh:</i> <code>/topup bimacakra30 50000 Transfer BCA</code>";
+            let _ = state.telegram.send_message_to(chat_id, help, None).await;
+        }
+        "/stats" => {
+            let rev_qris: (String,) = sqlx::query_as(
+                "SELECT CAST(COALESCE(SUM(total_amount), 0) AS CHAR) FROM payments WHERE status = 'LUNAS' AND DATE(confirmed_at) = CURDATE()",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(("0".into(),));
+            let rev_bal: (String,) = sqlx::query_as(
+                "SELECT CAST(COALESCE(SUM(total_price), 0) AS CHAR) FROM orders WHERE payment_method = 'BALANCE' AND status IN ('PENDING','PROCESSING','SUCCESS') AND DATE(created_at) = CURDATE()",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(("0".into(),));
+            let total_rev = rev_qris.0.parse::<f64>().unwrap_or(0.0) + rev_bal.0.parse::<f64>().unwrap_or(0.0);
+
+            let seller_qris: (String,) = sqlx::query_as(
+                "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) \
+                 FROM orders o JOIN payments p ON p.order_id = o.order_id JOIN services s ON s.service_id = o.service_id \
+                 WHERE p.status = 'LUNAS' AND DATE(p.confirmed_at) = CURDATE()",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(("0".into(),));
+            let seller_bal: (String,) = sqlx::query_as(
+                "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) \
+                 FROM orders o JOIN services s ON s.service_id = o.service_id \
+                 WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING','PROCESSING','SUCCESS') AND DATE(o.created_at) = CURDATE()",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(("0".into(),));
+            let total_seller = seller_qris.0.parse::<f64>().unwrap_or(0.0) + seller_bal.0.parse::<f64>().unwrap_or(0.0);
+            let net_rev = total_rev - total_seller;
+
+            let (ord_total, ord_success, ord_failed): (i64, i64, i64) = sqlx::query_as(
+                "SELECT COUNT(*), \
+                 CAST(COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS SIGNED), \
+                 CAST(COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS SIGNED) \
+                 FROM orders WHERE DATE(created_at) = CURDATE()",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or((0, 0, 0));
+
+            let (manual_pending,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM orders WHERE is_manual_order = 1 AND status IN ('PENDING', 'PROCESSING')",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or((0,));
+
+            let (topup_today,): (i64,) = sqlx::query_as(
+                "SELECT CAST(COALESCE(SUM(amount), 0) AS SIGNED) FROM topups WHERE status = 'LUNAS' AND DATE(COALESCE(confirmed_at, created_at)) = CURDATE()",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or((0,));
+
+            let (total_user_bal,): (i64,) = sqlx::query_as(
+                "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or((0,));
+
+            let ceir_bal_text = match state.ceirid.get_balance().await {
+                Ok(b) => b
+                    .get("data")
+                    .and_then(|d| d.get("credit"))
+                    .and_then(|v| v.as_f64())
+                    .or_else(|| b.get("credit").and_then(|v| v.as_f64()))
+                    .map(format_price)
+                    .unwrap_or_else(|| "-".into()),
+                Err(_) => "Gagal fetch".into(),
+            };
+
+            let reply = format!(
+                "📊 <b>Statistik Cekbar — Hari Ini</b>\n\n\
+                 💰 Omzet Kotor: <b>{}</b>\n\
+                 🏭 Biaya Seller: {}\n\
+                 📈 Omzet Bersih: <b>{}</b>\n\n\
+                 📦 Order Hari Ini: <b>{}</b> (✅ {} | ❌ {})\n\
+                 ⏳ Order Manual Aktif: <b>{}</b>\n\n\
+                 💳 Top Up Lunas Hari Ini: <b>{}</b>\n\
+                 🏦 Total Saldo User: <b>{}</b>\n\
+                 🔌 Saldo CEIR: <b>{}</b>",
+                format_price(total_rev),
+                format_price(total_seller),
+                format_price(net_rev),
+                ord_total,
+                ord_success,
+                ord_failed,
+                manual_pending,
+                format_rupiah_i64(topup_today),
+                format_rupiah_i64(total_user_bal),
+                ceir_bal_text,
+            );
+            let _ = state.telegram.send_message_to(chat_id, &reply, None).await;
+        }
+        "/pending" => {
+            let rows: Vec<(String, String, String, String, String, String, String, String)> = sqlx::query_as(
+                "SELECT o.order_id, o.status, o.service_name, o.payment_method, \
+                 CAST(o.imei_list AS CHAR), CAST(o.total_price AS CHAR), u.username, u.role \
+                 FROM orders o JOIN users u ON u.id = o.user_id \
+                 WHERE o.is_manual_order = 1 AND o.status IN ('PENDING', 'PROCESSING') \
+                 ORDER BY o.created_at ASC LIMIT 10",
+            )
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+
+            if rows.is_empty() {
+                let _ = state
+                    .telegram
+                    .send_message_to(chat_id, "✅ Tidak ada order manual yang menunggu saat ini.", None)
+                    .await;
+                return;
+            }
+
+            if rows.len() <= 5 {
+                for (oid, st, sname, pmethod, imei_json, price_str, uname, urole) in rows {
+                    let imei_list: Vec<String> = serde_json::from_str(&imei_json).unwrap_or_default();
+                    let total_price: f64 = price_str.parse().unwrap_or(0.0);
+                    let (header, status_line, buttons) = if st == "PROCESSING" {
+                        (
+                            "🔄 <b>Order Manual (Diproses)</b>",
+                            "⚙️ Status: <b>PROCESSING</b>",
+                            vec![vec![
+                                InlineButton { text: "✅ Selesai".into(), callback_data: format!("success:{}", oid) },
+                                InlineButton { text: "❌ Gagal".into(), callback_data: format!("confirm_fail:{}", oid) },
+                            ]],
+                        )
+                    } else {
+                        (
+                            "🔔 <b>Order Manual (Menunggu)</b>",
+                            "⏳ Status: <b>PENDING</b>",
+                            vec![vec![
+                                InlineButton { text: "▶️ Mulai Proses".into(), callback_data: format!("process:{}", oid) },
+                                InlineButton { text: "❌ Gagal".into(), callback_data: format!("confirm_fail:{}", oid) },
+                            ]],
+                        )
+                    };
+                    let text = format_manual_order_message(
+                        header,
+                        status_line,
+                        &oid,
+                        &uname,
+                        &urole,
+                        &sname,
+                        &pmethod,
+                        &imei_list,
+                        total_price,
+                        None,
+                    );
+                    let _ = state.telegram.send_message_to(chat_id, &text, Some(buttons)).await;
+                }
+            } else {
+                let mut text = format!("⏳ <b>Order Manual Aktif ({})</b>\n", rows.len());
+                for (i, (oid, st, sname, _pmethod, imei_json, price_str, uname, _urole)) in rows.iter().enumerate() {
+                    let imei_list: Vec<String> = serde_json::from_str(imei_json).unwrap_or_default();
+                    let total_price: f64 = price_str.parse().unwrap_or(0.0);
+                    let first_imei = imei_list.first().map(|s| s.as_str()).unwrap_or("-");
+                    text.push_str(&format!(
+                        "\n{}. [<b>{}</b>] <code>{}</code>\n   👤 @{} · {} ({})\n   📱 <code>{}</code>{}\n",
+                        i + 1,
+                        escape_html(st),
+                        escape_html(oid),
+                        escape_html(uname),
+                        escape_html(sname),
+                        format_price(total_price),
+                        escape_html(first_imei),
+                        if imei_list.len() > 1 { format!(" (+{})", imei_list.len() - 1) } else { String::new() },
+                    ));
+                }
+                let _ = state.telegram.send_message_to(chat_id, &text, None).await;
+            }
+        }
+        "/saldo" => {
+            let target = rest.trim_start_matches('@').trim();
+            if target.is_empty() {
+                let _ = state
+                    .telegram
+                    .send_message_to(chat_id, "ℹ️ Format: <code>/saldo username</code>", None)
+                    .await;
+                return;
+            }
+
+            let row: Option<(String, String, String, String, String, i64)> = sqlx::query_as(
+                "SELECT username, nama, email, role, status, balance FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+            )
+            .bind(target)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+
+            match row {
+                Some((uname, nama, email, role, status, balance)) => {
+                    let reply = format!(
+                        "👤 <b>Info Saldo Pengguna</b>\n\n\
+                         Username: <b>@{}</b>\n\
+                         Nama: {}\n\
+                         Email: <code>{}</code>\n\
+                         Role: <b>{}</b> · Status: {}\n\
+                         💳 Saldo: <b>{}</b>",
+                        escape_html(&uname),
+                        escape_html(&nama),
+                        escape_html(&email),
+                        escape_html(&role),
+                        escape_html(&status),
+                        format_rupiah_i64(balance),
+                    );
+                    let _ = state.telegram.send_message_to(chat_id, &reply, None).await;
+                }
+                None => {
+                    let _ = state
+                        .telegram
+                        .send_message_to(
+                            chat_id,
+                            &format!("❌ Pengguna <code>{}</code> tidak ditemukan.", escape_html(target)),
+                            None,
+                        )
+                        .await;
+                }
+            }
+        }
+        "/topup" => {
+            let parts: Vec<&str> = rest.splitn(3, char::is_whitespace).collect();
+            if parts.len() < 3 {
+                let _ = state
+                    .telegram
+                    .send_message_to(
+                        chat_id,
+                        "ℹ️ Format: <code>/topup username nominal catatan</code>\n<i>Contoh:</i> <code>/topup bimacakra30 50000 Transfer BCA</code>",
+                        None,
+                    )
+                    .await;
+                return;
+            }
+
+            let target_username = parts[0].trim().trim_start_matches('@');
+            let amount_clean: String = parts[1].chars().filter(|c| c.is_ascii_digit()).collect();
+            let amount: i64 = amount_clean.parse().unwrap_or(0);
+            let note = parts[2].trim();
+
+            if target_username.is_empty() || amount <= 0 || note.is_empty() {
+                let _ = state
+                    .telegram
+                    .send_message_to(
+                        chat_id,
+                        "❌ Input tidak valid. Pastikan username, nominal (> 0), dan catatan diisi.",
+                        None,
+                    )
+                    .await;
+                return;
+            }
+
+            let target_id: Option<i32> = sqlx::query_scalar(
+                "SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+            )
+            .bind(target_username)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+
+            let target_id = match target_id {
+                Some(id) => id,
+                None => {
+                    let _ = state
+                        .telegram
+                        .send_message_to(
+                            chat_id,
+                            &format!("❌ Pengguna <code>{}</code> tidak ditemukan.", escape_html(target_username)),
+                            None,
+                        )
+                        .await;
+                    return;
+                }
+            };
+
+            let admin_id: i32 = sqlx::query_scalar(
+                "SELECT id FROM users WHERE role IN ('superadmin', 'admin') ORDER BY FIELD(role, 'superadmin', 'admin'), id ASC LIMIT 1",
+            )
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(target_id);
+
+            match crate::services::wallet_service::admin_adjust_balance_with_source(
+                state,
+                target_id,
+                admin_id,
+                true,
+                amount,
+                note,
+                "Telegram Bot",
+            )
+            .await
+            {
+                Ok(_) => {
+                    // Audit notification message is already sent automatically by admin_adjust_balance_with_source
+                }
+                Err(e) => {
+                    let _ = state
+                        .telegram
+                        .send_message_to(
+                            chat_id,
+                            &format!("❌ Gagal top up manual: {}", escape_html(&e.to_string())),
+                            None,
+                        )
+                        .await;
+                }
+            }
+        }
+        _ => {
+            let _ = state
+                .telegram
+                .send_message_to(chat_id, "❓ Perintah tidak dikenal. Ketik <code>/help</code> untuk melihat daftar perintah.", None)
+                .await;
+        }
+    }
 }

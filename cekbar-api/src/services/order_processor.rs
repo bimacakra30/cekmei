@@ -56,32 +56,35 @@ pub async fn process_order_after_payment(
         tracing::info!("[ProcessOrder] Order {}: manual order, queued for admin", order_id);
 
         // Telegram notification
-        let user_info: Option<(String,)> = sqlx::query_as(
-            "SELECT u.username FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = ? LIMIT 1"
+        let user_info: Option<(String, String, String, String)> = sqlx::query_as(
+            "SELECT u.username, u.role, o.payment_method, CAST(o.total_price AS CHAR) \
+             FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = ? LIMIT 1"
         )
         .bind(order_id)
         .fetch_optional(&state.db)
         .await
         .unwrap_or(None);
 
-        let username = user_info.map(|u| u.0).unwrap_or_else(|| "Unknown".into());
+        let (username, user_role, payment_method, total_price) = match user_info {
+            Some((u, r, pm, tp)) => (u, r, pm, tp.parse::<f64>().unwrap_or(0.0)),
+            None => ("Unknown".into(), "user".into(), "QRIS".into(), 0.0),
+        };
         let imei_list: Vec<String> = serde_json::from_str(&order.imei_list).unwrap_or_default();
-
-        let total_price: f64 = sqlx::query_as::<_, (String,)>(
-            "SELECT CAST(total_price AS CHAR) FROM orders WHERE order_id = ?"
-        )
-        .bind(order_id)
-        .fetch_optional(&state.db)
-        .await
-        .unwrap_or(None)
-        .map(|r| r.0.parse().unwrap_or(0.0))
-        .unwrap_or(0.0);
 
         let tg = state.telegram.clone();
         let oid = order_id.to_string();
         let sname = order.service_name.clone();
         tokio::spawn(async move {
-            tg.notify_manual_order(&oid, &username, &sname, &imei_list, total_price).await;
+            tg.notify_manual_order(
+                &oid,
+                &username,
+                &user_role,
+                &sname,
+                &payment_method,
+                &imei_list,
+                total_price,
+            )
+            .await;
         });
 
         return Ok(());
@@ -142,6 +145,7 @@ pub async fn process_order_after_payment(
                 .await?;
                 state.broadcast_order_by_id(order_id, false).await;
                 tracing::info!("[ProcessOrder] Order {}: CEIR success, ceir_order_id={}", order_id, ceir_order_id);
+                spawn_low_ceir_balance_check(state);
             }
             Err(e) => {
                 let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
@@ -152,6 +156,7 @@ pub async fn process_order_after_payment(
                     .execute(&state.db)
                     .await?;
                 state.broadcast_order_by_id(order_id, false).await;
+                spawn_api_error_alert(state, order_id, &order.service_name, &e.to_string());
                 return Err(e);
             }
         }
@@ -289,6 +294,7 @@ pub async fn process_order_after_payment(
                 state.broadcast_order_by_id(order_id, false).await;
 
                 tracing::info!("[ProcessOrder] Order {}: Roamer submitted, ceir_order_id={}", order_id, ceir_order_id);
+                spawn_low_ceir_balance_check(state);
             }
             Err(e) => {
                 let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
@@ -298,6 +304,7 @@ pub async fn process_order_after_payment(
                     .execute(&state.db)
                     .await?;
                 state.broadcast_order_by_id(order_id, false).await;
+                spawn_api_error_alert(state, order_id, &order.service_name, &e.to_string());
                 return Err(e);
             }
         }
@@ -310,6 +317,58 @@ pub async fn process_order_after_payment(
 
 fn json_err(msg: &str) -> String {
     serde_json::json!({"error": msg}).to_string()
+}
+
+fn spawn_low_ceir_balance_check(state: &Arc<AppState>) {
+    let st = state.clone();
+    tokio::spawn(async move {
+        let threshold: f64 = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM system_settings WHERE key_name = 'low_ceir_balance_threshold' LIMIT 1",
+        )
+        .fetch_optional(&st.db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(crate::services::telegram::DEFAULT_LOW_CEIR_BALANCE_THRESHOLD);
+
+        if threshold <= 0.0 {
+            return;
+        }
+
+        if let Ok(b) = st.ceirid.get_balance().await {
+            let credit = b
+                .get("data")
+                .and_then(|d| d.get("credit"))
+                .and_then(|v| v.as_f64())
+                .or_else(|| b.get("credit").and_then(|v| v.as_f64()));
+            if let Some(bal) = credit {
+                st.telegram.notify_low_ceir_balance_if_needed(bal, threshold).await;
+            }
+        }
+    });
+}
+
+fn spawn_api_error_alert(state: &Arc<AppState>, order_id: &str, service_name: &str, error_msg: &str) {
+    let st = state.clone();
+    let oid = order_id.to_string();
+    let sname = service_name.to_string();
+    let err = error_msg.to_string();
+    tokio::spawn(async move {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT u.username, o.payment_method FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = ? LIMIT 1",
+        )
+        .bind(&oid)
+        .fetch_optional(&st.db)
+        .await
+        .ok()
+        .flatten();
+        let (username, payment_method) = row.unwrap_or_else(|| ("Unknown".into(), "QRIS".into()));
+        let refunded = payment_method == "BALANCE";
+        st.telegram
+            .notify_order_api_error(&oid, &username, &sname, &err, refunded)
+            .await;
+    });
 }
 
 #[derive(sqlx::FromRow)]

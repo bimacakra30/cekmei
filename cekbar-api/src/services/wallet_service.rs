@@ -128,12 +128,12 @@ pub async fn confirm_topup_payment(
         }
     };
 
-    let user_row: Option<(i64,)> = sqlx::query_as("SELECT balance FROM users WHERE id = ? FOR UPDATE")
+    let user_row: Option<(String, i64)> = sqlx::query_as("SELECT username, balance FROM users WHERE id = ? FOR UPDATE")
         .bind(user_id)
         .fetch_optional(&mut *tx)
         .await?;
 
-    let (balance_before,) = user_row.ok_or_else(|| AppError::NotFound("User topup tidak ditemukan".into()))?;
+    let (username, balance_before) = user_row.ok_or_else(|| AppError::NotFound("User topup tidak ditemukan".into()))?;
     let balance_after = balance_before + amount;
 
     sqlx::query("UPDATE users SET balance = balance + ? WHERE id = ?")
@@ -167,6 +167,14 @@ pub async fn confirm_topup_payment(
         balance_before,
         balance_after
     );
+
+    let tg = state.telegram.clone();
+    let tg_user = username.clone();
+    let tg_inv = invoice_number.clone();
+    let tg_issuer = payer_issuer.map(|s| s.to_string());
+    tokio::spawn(async move {
+        tg.notify_topup_qris_paid(&tg_user, amount, balance_after, &tg_inv, tg_issuer.as_deref()).await;
+    });
 
     Ok(true)
 }
@@ -297,6 +305,27 @@ pub async fn admin_adjust_balance(
     amount: i64,
     note: &str,
 ) -> AppResult<serde_json::Value> {
+    admin_adjust_balance_with_source(
+        state,
+        target_user_id,
+        admin_user_id,
+        is_credit,
+        amount,
+        note,
+        "Panel Admin",
+    )
+    .await
+}
+
+pub async fn admin_adjust_balance_with_source(
+    state: &Arc<AppState>,
+    target_user_id: i32,
+    admin_user_id: i32,
+    is_credit: bool,
+    amount: i64,
+    note: &str,
+    source_label: &str,
+) -> AppResult<serde_json::Value> {
     let note_clean = note.trim();
     if amount <= 0 {
         return Err(AppError::BadRequest("Nominal harus lebih dari 0".into()));
@@ -304,6 +333,14 @@ pub async fn admin_adjust_balance(
     if note_clean.is_empty() {
         return Err(AppError::BadRequest("Catatan penyesuaian saldo wajib diisi".into()));
     }
+
+    let admin_username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = ? LIMIT 1")
+        .bind(admin_user_id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| format!("admin#{}", admin_user_id));
 
     let mut tx = state.db.begin().await?;
 
@@ -376,6 +413,27 @@ pub async fn admin_adjust_balance(
             topup_id
         );
 
+        let tg = state.telegram.clone();
+        let tg_admin = admin_username.clone();
+        let tg_target = username.clone();
+        let tg_ref = invoice_number.clone();
+        let tg_note = note_clean.to_string();
+        let tg_source = source_label.to_string();
+        tokio::spawn(async move {
+            tg.notify_admin_balance_adjust(
+                true,
+                &tg_admin,
+                &tg_target,
+                amount,
+                balance_before,
+                balance_after,
+                &tg_ref,
+                &tg_note,
+                &tg_source,
+            )
+            .await;
+        });
+
         Ok(json!({
             "success": true,
             "action": "CREDIT",
@@ -443,6 +501,27 @@ pub async fn admin_adjust_balance(
             balance_after,
             adjust_id
         );
+
+        let tg = state.telegram.clone();
+        let tg_admin = admin_username.clone();
+        let tg_target = username.clone();
+        let tg_ref = adjust_id.clone();
+        let tg_note = note_clean.to_string();
+        let tg_source = source_label.to_string();
+        tokio::spawn(async move {
+            tg.notify_admin_balance_adjust(
+                false,
+                &tg_admin,
+                &tg_target,
+                amount,
+                balance_before,
+                balance_after,
+                &tg_ref,
+                &tg_note,
+                &tg_source,
+            )
+            .await;
+        });
 
         Ok(json!({
             "success": true,

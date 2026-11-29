@@ -1,6 +1,6 @@
-import { Shield, Wrench, Loader2, Check } from "lucide-react";
+import { Shield, Wrench, Loader2, Check, Bell } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
-import { cn } from "@/lib/utils";
+import { cn, formatRupiah } from "@/lib/utils";
 
 export default function AdminPengaturanPage() {
   const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
@@ -9,9 +9,12 @@ export default function AdminPengaturanPage() {
 
   const [rateLimit, setRateLimit] = useState("30");
   const [maxImei, setMaxImei] = useState("50");
+  const [lowCeirThreshold, setLowCeirThreshold] = useState("200000");
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
+  const [savingAlert, setSavingAlert] = useState(false);
+  const [alertSaved, setAlertSaved] = useState(false);
 
   const fetchMaintenance = useCallback(async () => {
     try {
@@ -34,6 +37,9 @@ export default function AdminPengaturanPage() {
         const s = data.settings ?? {};
         if (s.rate_limit) setRateLimit(s.rate_limit);
         if (s.max_imei_per_order) setMaxImei(s.max_imei_per_order);
+        if (s.low_ceir_balance_threshold !== undefined) {
+          setLowCeirThreshold(String(s.low_ceir_balance_threshold));
+        }
       }
     } catch {
     } finally {
@@ -87,6 +93,33 @@ export default function AdminPengaturanPage() {
       setSavingSettings(false);
     }
   };
+
+  const handleSaveAlertSettings = async () => {
+    setSavingAlert(true);
+    setAlertSaved(false);
+    const cleanVal = String(parseInt(lowCeirThreshold.replace(/\D/g, ""), 10) || 0);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          settings: {
+            low_ceir_balance_threshold: cleanVal,
+          },
+        }),
+      });
+      if (res.ok) {
+        setLowCeirThreshold(cleanVal);
+        setAlertSaved(true);
+        setTimeout(() => setAlertSaved(false), 2000);
+      }
+    } catch {
+    } finally {
+      setSavingAlert(false);
+    }
+  };
+
+  const parsedCeirThreshold = parseInt(lowCeirThreshold.replace(/\D/g, ""), 10) || 0;
 
   return (
     <div className="space-y-6 animate-fade-in max-w-3xl">
@@ -153,6 +186,96 @@ export default function AdminPengaturanPage() {
                 )}
               </span>
             </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-card rounded-xl border border-border overflow-hidden">
+        <div className="px-6 py-4 border-b border-border">
+          <div className="flex items-center gap-2">
+            <Bell size={16} className="text-muted-foreground" />
+            <h2 className="text-sm font-semibold text-foreground">Notifikasi &amp; Alert Telegram</h2>
+          </div>
+          <p className="text-xs text-muted-foreground mt-1">
+            Atur batas peringatan otomatis saldo provider CEIR ke bot Telegram admin
+          </p>
+        </div>
+        <div className="px-6 py-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-foreground">Minimal Saldo CEIR (Alert Menipis)</p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Bot Telegram mengirim peringatan jika sisa saldo CEIR di bawah nominal ini (maks 1x per 2 jam). Isi <strong>0</strong> untuk menonaktifkan.
+              </p>
+            </div>
+            <div className="relative w-full sm:w-48 shrink-0">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-muted-foreground">
+                Rp
+              </span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={loadingSettings ? "" : parsedCeirThreshold.toLocaleString("id-ID")}
+                onChange={(e) => setLowCeirThreshold(e.target.value.replace(/\D/g, ""))}
+                disabled={loadingSettings}
+                aria-label="Minimal saldo CEIR untuk alert Telegram"
+                className="w-full pl-9 pr-3 py-2 text-sm font-semibold tabular-nums bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 text-right disabled:opacity-50"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { label: "Nonaktif (0)", val: 0 },
+              { label: formatRupiah(100000), val: 100000 },
+              { label: formatRupiah(200000), val: 200000 },
+              { label: formatRupiah(500000), val: 500000 },
+              { label: formatRupiah(1000000), val: 1000000 },
+            ].map((preset) => (
+              <button
+                key={preset.val}
+                type="button"
+                onClick={() => setLowCeirThreshold(String(preset.val))}
+                className={cn(
+                  "px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors",
+                  parsedCeirThreshold === preset.val
+                    ? "bg-brand-primary/10 border-brand-primary text-brand-primary"
+                    : "bg-muted/50 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                )}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-between pt-2 border-t border-border">
+            <span className="text-xs text-muted-foreground">
+              Status alert:{" "}
+              {parsedCeirThreshold > 0 ? (
+                <strong className="text-emerald-700 dark:text-emerald-400">
+                  Aktif (&lt; {formatRupiah(parsedCeirThreshold)})
+                </strong>
+              ) : (
+                <strong className="text-muted-foreground">Nonaktif</strong>
+              )}
+            </span>
+            <div className="flex items-center">
+              {alertSaved && (
+                <span className="flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400 mr-3 animate-fade-in">
+                  <Check size={14} />
+                  Tersimpan
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveAlertSettings}
+                disabled={savingAlert || loadingSettings}
+                className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white gradient-brand rounded-lg hover:opacity-90 transition-opacity disabled:opacity-50"
+              >
+                {savingAlert && <Loader2 size={14} className="animate-spin" />}
+                Simpan Alert
+              </button>
+            </div>
           </div>
         </div>
       </div>

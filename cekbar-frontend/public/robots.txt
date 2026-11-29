@@ -6,3 +6,5 @@ Disallow: /dashboard
 Disallow: /profil
 Disallow: /pembayaran/
 Disallow: /riwayat/
+
+Sitemap: https://cekbar.com/sitemap.xml

@@ -52,6 +52,7 @@ pub async fn process_order_after_payment(
         .bind(order_id)
         .execute(&state.db)
         .await?;
+        state.broadcast_order_by_id(order_id, false).await;
         tracing::info!("[ProcessOrder] Order {}: manual order, queued for admin", order_id);
 
         // Telegram notification
@@ -139,16 +140,18 @@ pub async fn process_order_after_payment(
                 .bind(order_id)
                 .execute(&state.db)
                 .await?;
+                state.broadcast_order_by_id(order_id, false).await;
                 tracing::info!("[ProcessOrder] Order {}: CEIR success, ceir_order_id={}", order_id, ceir_order_id);
             }
             Err(e) => {
-                let msg = format!("Gagal: {}", e);
+                let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
                 sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ?, results = ? WHERE order_id = ?")
-                    .bind(&msg[..msg.len().min(255)])
+                    .bind(&msg)
                     .bind(json_err(&e.to_string()))
                     .bind(order_id)
                     .execute(&state.db)
                     .await?;
+                state.broadcast_order_by_id(order_id, false).await;
                 return Err(e);
             }
         }
@@ -283,16 +286,18 @@ pub async fn process_order_after_payment(
                 .bind(order_id)
                 .execute(&state.db)
                 .await?;
+                state.broadcast_order_by_id(order_id, false).await;
 
                 tracing::info!("[ProcessOrder] Order {}: Roamer submitted, ceir_order_id={}", order_id, ceir_order_id);
             }
             Err(e) => {
-                let msg = format!("Gagal: {}", e);
+                let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
                 sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
-                    .bind(&msg[..msg.len().min(255)])
+                    .bind(&msg)
                     .bind(order_id)
                     .execute(&state.db)
                     .await?;
+                state.broadcast_order_by_id(order_id, false).await;
                 return Err(e);
             }
         }

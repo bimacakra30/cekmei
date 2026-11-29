@@ -32,6 +32,20 @@ type ServiceOrderPageProps = {
   categoryLabel: string;
 };
 
+function getOrderHistoryPath(categorySlug: string, serviceName?: string): string {
+  if (categorySlug === "unblock-imei") return "/riwayat/add-roamer";
+  if (categorySlug === "gsm-service") return "/riwayat/pesanan-gsm";
+  if (categorySlug === "cek-imei") return "/riwayat/pesanan-ceir";
+  const lower = (serviceName ?? "").toLowerCase();
+  if (lower.includes("roamer") || lower.includes("unlock") || lower.includes("unblock") || lower.includes("bulan")) {
+    return "/riwayat/add-roamer";
+  }
+  if (lower.includes("carrier") || lower.includes("simlock") || lower.includes("apple") || lower.includes("icloud") || lower.includes("gsm")) {
+    return "/riwayat/pesanan-gsm";
+  }
+  return "/riwayat/pesanan-ceir";
+}
+
 export function ServiceOrderPage({ services, categorySlug, categoryLabel }: ServiceOrderPageProps) {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -513,7 +527,14 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
       {directOrderResult && createPortal(
         <div
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setDirectOrderResult(null)}
+          onClick={() => {
+            const result = directOrderResult;
+            setDirectOrderResult(null);
+            if (result.status !== "FAILED") {
+              const historyPath = getOrderHistoryPath(categorySlug, result.serviceName);
+              navigate(result.orderId ? `${historyPath}?open=${result.orderId}` : historyPath);
+            }
+          }}
         >
           <div
             className="relative w-full max-w-md bg-card rounded-xl border border-border animate-fade-in"
@@ -568,10 +589,17 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                   ? directOrderResult.refunded
                     ? "Saldo Anda telah dikembalikan otomatis ke akun. Cek detail di Riwayat Saldo."
                     : directOrderResult.statusNote ?? "Pesanan gagal diproses."
-                  : "Pembayaran saldo berhasil. Cek progress pesanan Anda di menu Riwayat."}
+                  : "Pembayaran saldo berhasil. Klik OK untuk langsung menuju halaman riwayat pesanan Anda."}
               </p>
               <button
-                onClick={() => setDirectOrderResult(null)}
+                onClick={() => {
+                  const result = directOrderResult;
+                  setDirectOrderResult(null);
+                  if (result.status !== "FAILED") {
+                    const historyPath = getOrderHistoryPath(categorySlug, result.serviceName);
+                    navigate(result.orderId ? `${historyPath}?open=${result.orderId}` : historyPath);
+                  }
+                }}
                 className="w-full py-3 rounded-xl gradient-brand text-white text-sm font-semibold hover:opacity-90 transition-opacity"
               >
                 OK

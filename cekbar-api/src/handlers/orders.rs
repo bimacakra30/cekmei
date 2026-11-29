@@ -1,10 +1,14 @@
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 use axum::{
     extract::{Path, Query, State},
+    response::{sse::{Event, KeepAlive}, Sse},
     routing::get,
     Extension, Json, Router,
 };
 use chrono::{NaiveDateTime, Utc};
+use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -16,6 +20,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(list).post(create))
         .route("/history", get(history))
+        .route("/stream", get(stream_order_updates))
         .route("/{order_id}/refresh-status", get(refresh_status))
 }
 
@@ -332,7 +337,7 @@ async fn list(
 ) -> AppResult<Json<serde_json::Value>> {
     let rows: Vec<OrderListRow> = sqlx::query_as(
         r#"SELECT o.order_id, o.service_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price,
-                  o.status, o.ceir_order_id, CAST(o.results AS CHAR) as results, o.is_direct_order, o.created_at, o.completed_at,
+                  o.payment_method, o.status, o.ceir_order_id, CAST(o.results AS CHAR) as results, o.is_direct_order, o.created_at, o.completed_at,
                   p.payment_id, p.status AS payment_status, p.payment_type, p.qris_id
            FROM orders o
            LEFT JOIN payments p ON p.order_id = o.order_id
@@ -349,6 +354,12 @@ async fn list(
         let results: serde_json::Value = o.results.as_deref()
             .and_then(|r| serde_json::from_str(r).ok())
             .unwrap_or(serde_json::Value::Null);
+        let payment_status = o.payment_status.clone().or_else(|| {
+            if o.payment_method == "BALANCE" { Some("LUNAS".to_string()) } else { None }
+        });
+        let payment_type = o.payment_type.clone().or_else(|| {
+            if o.payment_method == "BALANCE" { Some("Saldo".to_string()) } else { None }
+        });
 
         json!({
             "orderId": o.order_id,
@@ -356,11 +367,12 @@ async fn list(
             "serviceName": o.service_name,
             "imeiList": imei_list,
             "totalPrice": o.total_price.parse::<f64>().unwrap_or(0.0),
+            "paymentMethod": o.payment_method,
             "status": o.status,
             "ceirOrderId": o.ceir_order_id,
             "paymentId": o.payment_id,
-            "paymentStatus": o.payment_status,
-            "paymentType": o.payment_type,
+            "paymentStatus": payment_status,
+            "paymentType": payment_type,
             "qrisId": o.qris_id,
             "results": results,
             "isDirectOrder": o.is_direct_order,
@@ -427,7 +439,7 @@ async fn history(
     // Fetch rows
     let data_sql = format!(
         r#"SELECT o.order_id, o.service_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price,
-                  o.status, o.dhru_order_id, o.ceir_order_id, o.roamer_months, o.status_note,
+                  o.payment_method, o.status, o.dhru_order_id, o.ceir_order_id, o.roamer_months, o.status_note,
                   CAST(o.unit_price AS CHAR) as unit_price, o.admin_note, o.is_manual_order, o.is_direct_order,
                   o.created_at, o.updated_at, o.completed_at, CAST(o.results AS CHAR) as results,
                   p.payment_id, p.payment_type, p.status AS payment_status, p.confirmed_at
@@ -450,6 +462,12 @@ async fn history(
         let results: serde_json::Value = r.results.as_deref()
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or(serde_json::Value::Null);
+        let payment_type = r.payment_type.clone().or_else(|| {
+            if r.payment_method == "BALANCE" { Some("Saldo".to_string()) } else { None }
+        });
+        let payment_status = r.payment_status.clone().or_else(|| {
+            if r.payment_method == "BALANCE" { Some("LUNAS".to_string()) } else { None }
+        });
 
         json!({
             "orderId": r.order_id,
@@ -457,6 +475,7 @@ async fn history(
             "serviceName": r.service_name,
             "imeiList": imei_list,
             "totalPrice": r.total_price.parse::<f64>().unwrap_or(0.0),
+            "paymentMethod": r.payment_method,
             "status": r.status,
             "dhruOrderId": r.dhru_order_id,
             "ceirOrderId": r.ceir_order_id,
@@ -464,8 +483,8 @@ async fn history(
             "statusNote": r.status_note,
             "unitPrice": r.unit_price.as_deref().and_then(|u| u.parse::<f64>().ok()),
             "paymentId": r.payment_id,
-            "paymentType": r.payment_type,
-            "paymentStatus": r.payment_status,
+            "paymentType": payment_type,
+            "paymentStatus": payment_status,
             "confirmedAt": r.confirmed_at.map(|d| d.and_utc().to_rfc3339()),
             "completedAt": r.completed_at.map(|d| d.and_utc().to_rfc3339()),
             "createdAt": r.created_at.and_utc().to_rfc3339(),
@@ -488,6 +507,44 @@ async fn history(
             "totalPages": total_pages
         }
     })))
+}
+
+// ── SSE Stream for Realtime Order Updates ──────────────────────────────
+
+async fn stream_order_updates(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut rx = state.order_events.subscribe();
+    let user_id = user.id;
+    let is_admin = user.role == crate::models::user::UserRole::Admin
+        || user.role == crate::models::user::UserRole::Superadmin;
+
+    let stream = async_stream::stream! {
+        yield Ok(Event::default().event("connected").data("{}"));
+
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if ev.user_id == user_id || is_admin {
+                        if let Ok(payload) = serde_json::to_string(&ev) {
+                            yield Ok(Event::default().event("order_update").data(payload));
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    yield Ok(Event::default().event("resync").data("{}"));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    )
 }
 
 // ── Refresh Status ─────────────────────────────────────────────────────
@@ -551,14 +608,18 @@ async fn refresh_status(
                 .execute(&state.db)
                 .await?;
 
-                if new_status == "FAILED" {
-                    let _ = crate::services::wallet_service::refund_order_if_needed(
+                let refunded = if new_status == "FAILED" {
+                    crate::services::wallet_service::refund_order_if_needed(
                         &state,
                         &order_id,
                         Some(status_note),
                     )
-                    .await;
-                }
+                    .await
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
+                state.broadcast_order_by_id(&order_id, refunded).await;
             }
 
             return Ok(Json(json!({
@@ -597,6 +658,7 @@ async fn refresh_status(
                 .bind(&order_id)
                 .execute(&state.db)
                 .await?;
+                state.broadcast_order_by_id(&order_id, false).await;
             }
 
             return Ok(Json(json!({
@@ -640,6 +702,7 @@ struct OrderListRow {
     service_name: String,
     imei_list: String,
     total_price: String,
+    payment_method: String,
     status: String,
     ceir_order_id: Option<String>,
     results: Option<String>,
@@ -659,6 +722,7 @@ struct HistoryRow {
     service_name: String,
     imei_list: String,
     total_price: String,
+    payment_method: String,
     status: String,
     dhru_order_id: Option<String>,
     ceir_order_id: Option<String>,

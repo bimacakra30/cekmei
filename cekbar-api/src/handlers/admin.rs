@@ -434,6 +434,7 @@ async fn process_order(
         _ => String::new(),
     };
 
+    let mut refunded = false;
     match target.as_str() {
         "PROCESSING" => {
             sqlx::query(
@@ -450,21 +451,24 @@ async fn process_order(
             .execute(&state.db).await?;
 
             if target == "FAILED" {
-                if let Err(e) = crate::services::wallet_service::refund_order_if_needed(
+                match crate::services::wallet_service::refund_order_if_needed(
                     &state,
                     &order_id,
                     Some(&status_note),
                 )
                 .await
                 {
-                    tracing::error!("Admin reject: auto-refund failed for order {}: {}", order_id, e);
+                    Ok(r) => refunded = r,
+                    Err(e) => tracing::error!("Admin reject: auto-refund failed for order {}: {}", order_id, e),
                 }
             }
         }
         _ => {}
     }
 
-    Ok(Json(json!({ "success": true, "status": target })))
+    state.broadcast_order_by_id(&order_id, refunded).await;
+
+    Ok(Json(json!({ "success": true, "status": target, "refunded": refunded })))
 }
 
 // ── GET /admin/orders/manual ───────────────────────────────────────────

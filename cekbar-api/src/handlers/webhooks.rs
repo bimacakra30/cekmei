@@ -150,15 +150,18 @@ async fn gopay(
         .execute(&state.db)
         .await?;
 
+    state.broadcast_order_by_id(&order_id, false).await;
+
     // Process order
     if let Err(e) = crate::services::order_processor::process_order_after_payment(&state, &order_id).await {
         tracing::error!("GoPay webhook: process order {} failed: {}", order_id, e);
-        let msg = format!("Gagal proses otomatis: {}", e);
+        let msg: String = format!("Gagal proses otomatis: {}", e).chars().take(255).collect();
         let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
-            .bind(&msg[..msg.len().min(255)])
+            .bind(&msg)
             .bind(&order_id)
             .execute(&state.db)
             .await;
+        state.broadcast_order_by_id(&order_id, false).await;
     }
 
     Ok(Json(json!({ "received": true })))
@@ -301,17 +304,25 @@ async fn ceir(
 
     tracing::info!("CEIR webhook: order {} updated to {} — {}", local_order_id, db_status, status_note);
 
-    if db_status == "FAILED" {
-        if let Err(e) = crate::services::wallet_service::refund_order_if_needed(
+    let refunded = if db_status == "FAILED" {
+        match crate::services::wallet_service::refund_order_if_needed(
             &state,
             &local_order_id,
             Some(&status_note),
         )
         .await
         {
-            tracing::error!("CEIR webhook: auto-refund failed for order {}: {}", local_order_id, e);
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!("CEIR webhook: auto-refund failed for order {}: {}", local_order_id, e);
+                false
+            }
         }
-    }
+    } else {
+        false
+    };
+
+    state.broadcast_order_by_id(&local_order_id, refunded).await;
 
     Ok(Json(json!({ "ok": true })))
 }
@@ -402,6 +413,8 @@ async fn telegram_webhook(
             .execute(&state.db)
             .await?;
 
+            state.broadcast_order_by_id(&oid, false).await;
+
             let _ = state.telegram.answer_callback(&cb.id, "✅ Order diproses").await;
 
             // Update message with new buttons
@@ -445,6 +458,8 @@ async fn telegram_webhook(
             .execute(&state.db)
             .await?;
 
+            state.broadcast_order_by_id(&oid, false).await;
+
             let _ = state.telegram.answer_callback(&cb.id, "✅ Order selesai").await;
 
             if let Some(m) = msg {
@@ -472,6 +487,22 @@ async fn telegram_webhook(
             .bind(&oid)
             .execute(&state.db)
             .await?;
+
+            let refunded = match crate::services::wallet_service::refund_order_if_needed(
+                &state,
+                &oid,
+                Some("Pesanan gagal diproses"),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::error!("Telegram fail: auto-refund failed for order {}: {}", oid, e);
+                    false
+                }
+            };
+
+            state.broadcast_order_by_id(&oid, refunded).await;
 
             let _ = state.telegram.answer_callback(&cb.id, "❌ Order ditandai gagal").await;
 

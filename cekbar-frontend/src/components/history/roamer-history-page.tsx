@@ -59,8 +59,16 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function DetailModal({ order, onClose }: { order: HistoryOrder; onClose: () => void }) {
-  const [currentOrder, setCurrentOrder] = useState(order);
+function DetailModal({
+  order,
+  onClose,
+  onOrderPatch,
+}: {
+  order: HistoryOrder;
+  onClose: () => void;
+  onOrderPatch: (orderId: string, patch: Partial<HistoryOrder>) => void;
+}) {
+  const currentOrder = order;
   const isPolling = currentOrder.status === "PENDING" || currentOrder.status === "PROCESSING";
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -71,27 +79,26 @@ function DetailModal({ order, onClose }: { order: HistoryOrder; onClose: () => v
   }, [onClose]);
 
   useEffect(() => {
-    if (!isPolling) return;
+    if (!isPolling || currentOrder.isManualOrder) return;
     const poll = async () => {
       try {
         const res = await fetch(`/api/orders/${currentOrder.orderId}/refresh-status`);
         if (!res.ok) return;
         const data = await res.json();
-        setCurrentOrder(prev => ({
-          ...prev,
-          status: data.status ?? prev.status,
-          statusNote: data.statusNote ?? prev.statusNote,
-          adminNote: data.adminNote ?? prev.adminNote,
-        }));
+        onOrderPatch(currentOrder.orderId, {
+          status: data.status ?? currentOrder.status,
+          statusNote: data.statusNote ?? currentOrder.statusNote,
+          adminNote: data.adminNote ?? currentOrder.adminNote,
+        });
         if (data.final && pollRef.current) {
           clearInterval(pollRef.current);
           pollRef.current = null;
         }
       } catch { }
     };
-    pollRef.current = setInterval(poll, 10_000);
+    pollRef.current = setInterval(poll, 15_000);
     return () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; } };
-  }, [isPolling, currentOrder.orderId]);
+  }, [isPolling, currentOrder.isManualOrder, currentOrder.orderId, currentOrder.status, currentOrder.statusNote, currentOrder.adminNote, onOrderPatch]);
 
   const sc = statusConfig[currentOrder.status] ?? statusConfig.PENDING;
   const StatusIcon = sc.icon;
@@ -345,7 +352,7 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
   const {
     orders, pagination, loading, search, setSearch,
     statusFilter, setStatusFilter, page, setPage,
-    selectedOrder, setSelectedOrder, handleCloseDetail, allStatuses,
+    selectedOrder, setSelectedOrder, patchOrder, handleCloseDetail, allStatuses,
   } = useOrderHistory<HistoryOrder>({ category });
 
   return (
@@ -540,7 +547,7 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
       </div>
 
       {selectedOrder && createPortal(
-        <DetailModal order={selectedOrder} onClose={handleCloseDetail} />,
+        <DetailModal order={selectedOrder} onClose={handleCloseDetail} onOrderPatch={patchOrder} />,
         document.body
       )}
     </div>

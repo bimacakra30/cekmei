@@ -23,6 +23,19 @@ use services::gopay_client::GopayClient;
 use services::mailer::Mailer;
 use services::telegram::TelegramNotifier;
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderUpdateEvent {
+    pub order_id: String,
+    pub user_id: i32,
+    pub status: String,
+    pub status_note: Option<String>,
+    pub admin_note: Option<String>,
+    pub completed_at: Option<String>,
+    pub results: Option<serde_json::Value>,
+    pub refunded: bool,
+}
+
 pub struct AppState {
     pub db: sqlx::MySqlPool,
     pub config: AppConfig,
@@ -30,6 +43,7 @@ pub struct AppState {
     pub ceirid: CeiridClient,
     pub gopay: GopayClient,
     pub telegram: TelegramNotifier,
+    pub order_events: tokio::sync::broadcast::Sender<OrderUpdateEvent>,
 
     // Rate limiters
     pub login_limiter: RateLimiter,
@@ -37,6 +51,47 @@ pub struct AppState {
     pub verify_limiter: RateLimiter,
     pub forgot_limiter: RateLimiter,
     pub topup_limiter: RateLimiter,
+}
+
+impl AppState {
+    pub fn emit_order_update(&self, event: OrderUpdateEvent) {
+        let _ = self.order_events.send(event);
+    }
+
+    pub async fn broadcast_order_by_id(&self, order_id: &str, refunded: bool) {
+        let row: Option<(
+            i32,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<chrono::NaiveDateTime>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT user_id, status, status_note, admin_note, completed_at, CAST(results AS CHAR) \
+             FROM orders WHERE order_id = ? LIMIT 1",
+        )
+        .bind(order_id)
+        .fetch_optional(&self.db)
+        .await
+        .ok()
+        .flatten();
+
+        if let Some((user_id, status, status_note, admin_note, completed_at, results_raw)) = row {
+            let results = results_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+            self.emit_order_update(OrderUpdateEvent {
+                order_id: order_id.to_string(),
+                user_id,
+                status,
+                status_note,
+                admin_note,
+                completed_at: completed_at.map(|d| d.and_utc().to_rfc3339()),
+                results,
+                refunded,
+            });
+        }
+    }
 }
 
 #[tokio::main]
@@ -66,6 +121,7 @@ async fn main() {
     let ceirid = CeiridClient::new(&config);
     let gopay = GopayClient::new(&config);
     let telegram = TelegramNotifier::new(&config.telegram_bot_token, &config.telegram_chat_id);
+    let (order_events, _) = tokio::sync::broadcast::channel(256);
 
     let state = Arc::new(AppState {
         db: pool.clone(),
@@ -73,6 +129,7 @@ async fn main() {
         ceirid,
         gopay,
         telegram,
+        order_events,
 
         // 100 per 15 min (relaxed for dev/testing)
         login_limiter: RateLimiter::new(100, Duration::from_secs(15 * 60)),

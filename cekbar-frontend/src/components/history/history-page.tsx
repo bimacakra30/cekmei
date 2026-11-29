@@ -40,11 +40,19 @@ type HistoryPageProps = {
   statusOptions?: string[];
 };
 
-function DetailModal({ order, onClose }: { order: HistoryOrder; onClose: () => void }) {
-  const isRoamer = order.roamerMonths !== null;
-  const isPolling = isRoamer && (order.status === "PENDING" || order.status === "PROCESSING");
+function DetailModal({
+  order,
+  onClose,
+  onOrderPatch,
+}: {
+  order: HistoryOrder;
+  onClose: () => void;
+  onOrderPatch: (orderId: string, patch: Partial<HistoryOrder>) => void;
+}) {
+  const currentOrder = order;
+  const isRoamer = currentOrder.roamerMonths !== null;
+  const isPolling = isRoamer && (currentOrder.status === "PENDING" || currentOrder.status === "PROCESSING");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [currentOrder, setCurrentOrder] = useState(order);
 
   useEffect(() => {
     if (!isPolling) return;
@@ -53,20 +61,19 @@ function DetailModal({ order, onClose }: { order: HistoryOrder; onClose: () => v
         const res = await fetch(`/api/orders/${currentOrder.orderId}/refresh-status`);
         if (!res.ok) return;
         const data = await res.json();
-        setCurrentOrder(prev => ({
-          ...prev,
-          status: data.status ?? prev.status,
-          statusNote: data.statusNote ?? prev.statusNote,
-        }));
+        onOrderPatch(currentOrder.orderId, {
+          status: data.status ?? currentOrder.status,
+          statusNote: data.statusNote ?? currentOrder.statusNote,
+        });
         if (data.final && pollRef.current) {
           clearInterval(pollRef.current);
           pollRef.current = null;
         }
       } catch { }
     };
-    pollRef.current = setInterval(poll, 10_000);
+    pollRef.current = setInterval(poll, 15_000);
     return () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; } };
-  }, [isPolling, currentOrder.orderId]);
+  }, [isPolling, currentOrder.orderId, currentOrder.status, currentOrder.statusNote, onOrderPatch]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -442,7 +449,7 @@ export function HistoryPage({ category, title, subtitle, emptyMessage, statusOpt
   const {
     orders, pagination, loading, search, setSearch,
     statusFilter, setStatusFilter, page, setPage,
-    selectedOrder, setSelectedOrder, handleCloseDetail, allStatuses,
+    selectedOrder, setSelectedOrder, patchOrder, handleCloseDetail, allStatuses,
   } = useOrderHistory<HistoryOrder>({ category, statusOptions });
 
   return (
@@ -518,7 +525,7 @@ export function HistoryPage({ category, title, subtitle, emptyMessage, statusOpt
       </div>
 
       {selectedOrder && (
-        <DetailModal order={selectedOrder} onClose={handleCloseDetail} />
+        <DetailModal order={selectedOrder} onClose={handleCloseDetail} onOrderPatch={patchOrder} />
       )}
     </div>
   );

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import type { Pagination } from "@/lib/ceir-helpers";
+import { refreshAuth } from "@/hooks/use-auth";
 
 export type OrderHistoryConfig = {
   category: string;
@@ -20,12 +21,33 @@ export type OrderHistoryState<T> = {
   setPage: (v: number | ((p: number) => number)) => void;
   selectedOrder: T | null;
   setSelectedOrder: (o: T | null) => void;
+  patchOrder: (orderId: string, patch: Partial<T>) => void;
   handleCloseDetail: () => void;
   allStatuses: string[];
 };
 
+type OrderStreamEvent = {
+  orderId: string;
+  status?: string;
+  statusNote?: string | null;
+  adminNote?: string | null;
+  completedAt?: string | null;
+  results?: unknown;
+  refunded?: boolean;
+};
+
 const DEFAULT_PAGINATION: Pagination = { total: 0, page: 1, limit: 20, totalPages: 1 };
 const DEFAULT_STATUSES = ["SUCCESS", "PROCESSING", "PENDING", "PENDING_PAYMENT", "FAILED", "EXPIRED"];
+
+function applyStreamEvent<T extends { orderId: string }>(item: T, ev: OrderStreamEvent): T {
+  const next = { ...item } as Record<string, unknown>;
+  if (ev.status !== undefined) next.status = ev.status;
+  if (ev.statusNote !== undefined) next.statusNote = ev.statusNote;
+  if (ev.adminNote !== undefined) next.adminNote = ev.adminNote;
+  if (ev.completedAt !== undefined) next.completedAt = ev.completedAt;
+  if (ev.results !== undefined && ev.results !== null) next.results = ev.results;
+  return next as T;
+}
 
 export function useOrderHistory<T extends { orderId: string }>(
   config: OrderHistoryConfig,
@@ -41,7 +63,7 @@ export function useOrderHistory<T extends { orderId: string }>(
   const [page, setPage] = useState(1);
   const [selectedOrder, setSelectedOrder] = useState<T | null>(null);
 
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const autoOpenedRef = useRef(false);
 
@@ -50,8 +72,8 @@ export function useOrderHistory<T extends { orderId: string }>(
     return () => clearTimeout(timer);
   }, [search]);
 
-  const fetchOrders = useCallback(async () => {
-    setLoading(true);
+  const fetchOrders = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const params = new URLSearchParams({
         category,
@@ -64,15 +86,100 @@ export function useOrderHistory<T extends { orderId: string }>(
       const res = await fetch(`/api/orders/history?${params}`, { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
-        setOrders(data.orders ?? []);
+        const freshOrders: T[] = data.orders ?? [];
+        setOrders(freshOrders);
         setPagination(data.pagination ?? DEFAULT_PAGINATION);
+        setSelectedOrder((prev) => {
+          if (!prev) return null;
+          const updated = freshOrders.find((o) => o.orderId === prev.orderId);
+          return updated ?? prev;
+        });
       }
     } catch {}
-    finally { setLoading(false); }
+    finally {
+      if (!silent) setLoading(false);
+    }
   }, [category, page, limit, debouncedSearch, statusFilter]);
 
-  useEffect(() => { fetchOrders(); }, [fetchOrders]);
+  useEffect(() => { void fetchOrders(false); }, [fetchOrders]);
   useEffect(() => { setPage(1); }, [debouncedSearch, statusFilter]);
+
+  const patchOrder = useCallback((orderId: string, patch: Partial<T>) => {
+    setOrders((prev) =>
+      prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o))
+    );
+    setSelectedOrder((prev) =>
+      prev && prev.orderId === orderId ? { ...prev, ...patch } : prev
+    );
+  }, []);
+
+  // Realtime SSE subscription for instant status updates without manual refresh
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+
+    const es = new EventSource("/api/orders/stream");
+    let hasConnectedOnce = false;
+
+    const onConnected = () => {
+      if (hasConnectedOnce) {
+        // Silent re-sync after reconnect so no events were missed
+        void fetchOrders(true);
+      }
+      hasConnectedOnce = true;
+    };
+
+    const onOrderUpdate = (event: MessageEvent) => {
+      try {
+        const ev = JSON.parse(event.data) as OrderStreamEvent;
+        if (!ev?.orderId) return;
+
+        let matchedExisting = false;
+        setOrders((prev) => {
+          const next = prev.map((o) => {
+            if (o.orderId === ev.orderId) {
+              matchedExisting = true;
+              return applyStreamEvent(o, ev);
+            }
+            return o;
+          });
+          return matchedExisting ? next : prev;
+        });
+
+        setSelectedOrder((prev) =>
+          prev && prev.orderId === ev.orderId ? applyStreamEvent(prev, ev) : prev
+        );
+
+        if (ev.refunded) {
+          void refreshAuth();
+        }
+      } catch {
+        // Ignore malformed SSE frame
+      }
+    };
+
+    const onResync = () => {
+      void fetchOrders(true);
+    };
+
+    es.addEventListener("connected", onConnected);
+    es.addEventListener("order_update", onOrderUpdate);
+    es.addEventListener("resync", onResync);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchOrders(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      es.removeEventListener("connected", onConnected);
+      es.removeEventListener("order_update", onOrderUpdate);
+      es.removeEventListener("resync", onResync);
+      es.close();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [fetchOrders]);
 
   useEffect(() => {
     const openId = searchParams.get("open");
@@ -105,6 +212,7 @@ export function useOrderHistory<T extends { orderId: string }>(
     setPage,
     selectedOrder,
     setSelectedOrder,
+    patchOrder,
     handleCloseDetail,
     allStatuses: statusOptions ?? DEFAULT_STATUSES,
   };

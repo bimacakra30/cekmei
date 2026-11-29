@@ -12,6 +12,7 @@ import {
   RotateCcw,
   ExternalLink,
   Smartphone,
+  Download,
 } from "lucide-react";
 import { CekbarIcon } from "@/components/ui/cekbar-logo";
 import { cn } from "@/lib/utils";
@@ -191,6 +192,30 @@ export default function PaymentPage() {
     setTimeout(() => setCopiedField(null), 2000);
   }, []);
 
+  const handleDownloadQr = useCallback(async () => {
+    if (!payment?.qrImage) return;
+    const filename = `QRIS-${payment.orderId || payment.paymentId}.png`;
+    if (payment.qrImage.startsWith("data:")) {
+      const link = document.createElement("a");
+      link.href = payment.qrImage;
+      link.download = filename;
+      link.click();
+      return;
+    }
+    try {
+      const res = await fetch(payment.qrImage);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      window.open(payment.qrImage, "_blank", "noopener,noreferrer");
+    }
+  }, [payment]);
+
   if (loading) {
     return (
       <div className="max-w-lg mx-auto mt-20 text-center">
@@ -298,18 +323,28 @@ export default function PaymentPage() {
             </div>
 
             {payment.qrImage ? (
-              <div className="relative p-4 bg-white rounded-2xl shadow-sm border border-gray-100 mb-4">
-                <img                   src={payment.qrImage}
-                  alt="Scan QRIS untuk bayar"
-                  width={256}
-                  height={256}
-                  className="w-64 h-64 object-contain"
-                 
-                />
-                <div className="absolute inset-x-4 top-4 bottom-4 overflow-hidden rounded-xl pointer-events-none">
-                  <div className="h-0.5 bg-gradient-to-r from-transparent via-blue-500 to-transparent animate-qris-scan" />
+              <>
+                <div className="relative p-4 bg-white rounded-2xl shadow-sm border border-gray-100 mb-3">
+                  <img
+                    src={payment.qrImage}
+                    alt="Scan QRIS untuk bayar"
+                    width={256}
+                    height={256}
+                    className="w-64 h-64 object-contain"
+                  />
+                  <div className="absolute inset-x-4 top-4 bottom-4 overflow-hidden rounded-xl pointer-events-none">
+                    <div className="h-0.5 bg-gradient-to-r from-transparent via-blue-500 to-transparent animate-qris-scan" />
+                  </div>
                 </div>
-              </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadQr}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-border bg-card text-sm font-semibold text-foreground hover:bg-muted transition-colors mb-4 cursor-pointer"
+                >
+                  <Download size={14} />
+                  Unduh QR
+                </button>
+              </>
             ) : (
               <div className="w-64 h-64 bg-muted rounded-2xl flex items-center justify-center mb-4">
                 <div className="text-center">

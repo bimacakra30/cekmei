@@ -100,12 +100,14 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
                     .bind(order_id)
                     .execute(&state.db)
                     .await;
-                    let _ = crate::services::wallet_service::refund_order_if_needed(
+                    let refunded = crate::services::wallet_service::refund_order_if_needed(
                         state,
                         order_id,
                         Some(&msg),
                     )
-                    .await;
+                    .await
+                    .unwrap_or(false);
+                    state.broadcast_order_by_id(order_id, refunded).await;
                 }
             }
         }
@@ -156,14 +158,18 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
                 .bind(order_id)
                 .execute(&state.db)
                 .await;
-                if new_status == "FAILED" {
-                    let _ = crate::services::wallet_service::refund_order_if_needed(
+                let refunded = if new_status == "FAILED" {
+                    crate::services::wallet_service::refund_order_if_needed(
                         state,
                         order_id,
                         Some(status_note),
                     )
-                    .await;
-                }
+                    .await
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
+                state.broadcast_order_by_id(order_id, refunded).await;
                 tracing::info!("Cron: synced Roamer order {} ({}) -> {}", order_id, ceir_id, new_status);
             }
         }

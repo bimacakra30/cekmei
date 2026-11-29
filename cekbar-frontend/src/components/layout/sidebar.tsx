@@ -159,7 +159,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
 
           try {
             sessionStorage.setItem(CACHE_KEY, JSON.stringify({ data: groups, ts: Date.now() }));
-          } catch {}
+          } catch { }
         }
       } catch {
       } finally {
@@ -346,12 +346,6 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
             <LogOut size={16} className="shrink-0" />
             Keluar
           </button>
-        </div>
-
-        <div className="px-5 py-3 shrink-0">
-          <p className="text-[10px] text-muted-foreground font-medium">
-            Cekbar v1.0 — Phase 1
-          </p>
         </div>
       </aside>
 

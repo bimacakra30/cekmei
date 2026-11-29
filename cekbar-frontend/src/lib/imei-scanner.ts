@@ -284,7 +284,7 @@ async function scanWithOcr(
   canvas: HTMLCanvasElement,
   onProgress?: (stage: string) => void
 ): Promise<string[]> {
-  onProgress?.("Membaca teks IMEI dari gambar (OCR)...");
+  onProgress?.("Membaca nomor IMEI dari gambar...");
   const processed = buildOcrPreprocessedCanvas(canvas);
   const { createWorker } = await import("tesseract.js");
   const worker = await createWorker("eng");
@@ -311,7 +311,7 @@ export async function scanImeiFromImage(
   const canvas = await loadImageToCanvas(file);
 
   // Stage 1: Native BarcodeDetector
-  onProgress?.("Memindai barcode IMEI...");
+  onProgress?.("Mendeteksi nomor IMEI...");
   let barcodeImeis = await scanWithNativeBarcodeDetector(canvas);
 
   // Stage 2: ZXing strip scanner (if native detector unsupported or found < 2 IMEIs)

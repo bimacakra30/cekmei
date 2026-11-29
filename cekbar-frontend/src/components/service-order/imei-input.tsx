@@ -12,6 +12,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   ShieldCheck,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { scanImeiFromImage, type DetectedImei } from "@/lib/imei-scanner";
@@ -26,15 +29,25 @@ type ImeiInputProps = {
 export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewContainerRef = useRef<HTMLDivElement>(null);
+  const dragStateRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({ active: false, moved: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0 });
   const [focused, setFocused] = useState(false);
 
   // Scanner modal state
   const [scanOpen, setScanOpen] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [zoomScale, setZoomScale] = useState(1);
+  const [isDragging, setIsDragging] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanStage, setScanStage] = useState("Memproses gambar...");
   const [scanError, setScanError] = useState<string | null>(null);
-  const [scanMethod, setScanMethod] = useState<"barcode" | "ocr" | "none">("none");
   const [detectedItems, setDetectedItems] = useState<DetectedImei[]>([]);
   const [selectedImeis, setSelectedImeis] = useState<string[]>([]);
 
@@ -63,6 +76,8 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
   }, [previewUrl]);
 
   const closeScanModal = useCallback(() => {
+    setZoomScale(1);
+    setIsDragging(false);
     setScanOpen(false);
     setScanning(false);
     setScanError(null);
@@ -80,7 +95,9 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
   useEffect(() => {
     if (!scanOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !scanning) closeScanModal();
+      if (e.key === "Escape" && !scanning) {
+        closeScanModal();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -99,18 +116,17 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     const nextUrl = URL.createObjectURL(file);
     setPreviewUrl(nextUrl);
+    setZoomScale(1);
     setScanOpen(true);
     setScanning(true);
     setScanError(null);
     setDetectedItems([]);
     setSelectedImeis([]);
-    setScanMethod("none");
     setScanStage("Memproses gambar...");
 
     try {
       const res = await scanImeiFromImage(file, setScanStage);
       setDetectedItems(res.items);
-      setScanMethod(res.method);
       if (res.items.length > 0) {
         // Default select IMEI 1 so user can easily choose IMEI 1, IMEI 2, or both
         setSelectedImeis([res.items[0].imei]);
@@ -338,14 +354,111 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
             {/* Body */}
             <div className="p-5 overflow-y-auto space-y-4">
               {previewUrl && (
-                <div className="rounded-xl border border-border bg-muted/30 p-3 flex flex-col items-center">
-                  <img
-                    src={previewUrl}
-                    alt="Preview screenshot *#06#"
-                    className="max-h-56 w-auto rounded-lg object-contain border border-border/60"
-                  />
-                  <p className="text-[11px] text-muted-foreground mt-2 text-center">
-                    Gunakan preview di atas untuk mencocokkan angka IMEI secara manual
+                <div className="rounded-xl border border-border bg-muted/30 overflow-hidden">
+                  <div className="flex items-center justify-between px-3 py-2 border-b border-border/70 bg-muted/40">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      Preview Screenshot ·{" "}
+                      <strong className="text-foreground tabular-nums">
+                        {Math.round(zoomScale * 100)}%
+                      </strong>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setZoomScale((z) => Math.max(1, +(z - 0.5).toFixed(2)))}
+                        disabled={zoomScale <= 1}
+                        aria-label="Perkecil preview"
+                        className="p-1.5 rounded-md border border-border bg-card hover:bg-muted text-foreground transition-colors disabled:opacity-40 cursor-pointer"
+                      >
+                        <ZoomOut size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setZoomScale(1)}
+                        disabled={zoomScale === 1}
+                        aria-label="Reset zoom preview"
+                        className="p-1.5 rounded-md border border-border bg-card hover:bg-muted text-foreground transition-colors disabled:opacity-40 cursor-pointer"
+                      >
+                        <RotateCcw size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setZoomScale((z) => Math.min(3.5, +(z + 0.5).toFixed(2)))}
+                        disabled={zoomScale >= 3.5}
+                        aria-label="Perbesar preview"
+                        className="p-1.5 rounded-md border border-border bg-card hover:bg-muted text-foreground transition-colors disabled:opacity-40 cursor-pointer"
+                      >
+                        <ZoomIn size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    ref={previewContainerRef}
+                    onMouseDown={(e) => {
+                      if (zoomScale <= 1 || !previewContainerRef.current) return;
+                      dragStateRef.current = {
+                        active: true,
+                        moved: false,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        scrollLeft: previewContainerRef.current.scrollLeft,
+                        scrollTop: previewContainerRef.current.scrollTop,
+                      };
+                      setIsDragging(true);
+                    }}
+                    onMouseMove={(e) => {
+                      const st = dragStateRef.current;
+                      if (!st.active || !previewContainerRef.current) return;
+                      const dx = e.clientX - st.startX;
+                      const dy = e.clientY - st.startY;
+                      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+                        st.moved = true;
+                      }
+                      previewContainerRef.current.scrollLeft = st.scrollLeft - dx;
+                      previewContainerRef.current.scrollTop = st.scrollTop - dy;
+                    }}
+                    onMouseUp={() => {
+                      dragStateRef.current.active = false;
+                      setIsDragging(false);
+                    }}
+                    onMouseLeave={() => {
+                      dragStateRef.current.active = false;
+                      setIsDragging(false);
+                    }}
+                    className={cn(
+                      "h-60 sm:h-64 overflow-auto p-3 grid place-items-center bg-black/[0.03] dark:bg-black/25",
+                      zoomScale > 1
+                        ? isDragging
+                          ? "cursor-grabbing select-none"
+                          : "cursor-grab select-none"
+                        : "cursor-zoom-in"
+                    )}
+                  >
+                    <img
+                      src={previewUrl}
+                      alt="Preview screenshot *#06#"
+                      draggable={false}
+                      onClick={() => {
+                        if (dragStateRef.current.moved) {
+                          dragStateRef.current.moved = false;
+                          return;
+                        }
+                        setZoomScale((z) => (z >= 2.5 ? 1 : +(z + 0.75).toFixed(2)));
+                      }}
+                      style={
+                        zoomScale <= 1
+                          ? { maxHeight: "100%", width: "auto" }
+                          : { width: `${Math.round(zoomScale * 260)}px`, maxWidth: "none" }
+                      }
+                      className="rounded-lg border border-border/60 object-contain transition-[width] duration-150 m-auto select-none"
+                    />
+                  </div>
+
+                  <p className="text-[11px] text-muted-foreground px-3 py-1.5 text-center border-t border-border/60">
+                    {zoomScale > 1
+                      ? "Geser gambar untuk memeriksa angka IMEI dengan lebih detail"
+                      : "Klik gambar atau tombol + untuk memperbesar dan mencocokkan IMEI"}
                   </p>
                 </div>
               )}
@@ -355,7 +468,7 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                   <Loader2 size={26} className="animate-spin text-brand-primary" />
                   <p className="text-sm font-semibold text-foreground">{scanStage}</p>
                   <p className="text-xs text-muted-foreground">
-                    Membaca barcode &amp; memvalidasi checksum IMEI...
+                    Memeriksa &amp; memvalidasi nomor IMEI...
                   </p>
                 </div>
               ) : scanError ? (
@@ -389,12 +502,7 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <CheckCircle2 size={14} className="text-emerald-700 dark:text-emerald-400" />
-                      <span>
-                        Ditemukan {detectedItems.length} IMEI valid{" "}
-                        <span className="font-normal text-muted-foreground">
-                          ({scanMethod === "barcode" ? "via Barcode" : "via OCR"})
-                        </span>
-                      </span>
+                      <span>Ditemukan {detectedItems.length} IMEI valid</span>
                     </div>
                     {detectedItems.length > 1 && (
                       <button
@@ -432,7 +540,7 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                                 "w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors",
                                 checked
                                   ? "bg-brand-primary border-brand-primary text-white"
-                                  : "border-border bg-card"
+                                  : "border-slate-300 dark:border-slate-600 bg-card"
                               )}
                             >
                               {checked && <Check size={13} />}

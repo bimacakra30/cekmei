@@ -211,7 +211,8 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
 
         <div className="mx-5 h-px bg-border/60" />
 
-        <nav className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 space-y-0.5 min-h-0">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 flex flex-col">
+        <nav className="flex-1 px-3 py-3 space-y-0.5">
           {!loaded && dynamicNav.length === 0 ? (
             <>
               <div className="space-y-1 px-1">
@@ -228,12 +229,12 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
             navigation.map((group, groupIdx) => {
               const isGroupCollapsed = collapsedGroups[groupIdx] ?? false;
               return (
-                <div key={groupIdx} className={cn(groupIdx > 0 && "mt-5")}>
+                <div key={groupIdx} className={cn(groupIdx > 0 && "mt-4")}>
                   {group.title ? (
                     <button
                       onClick={() => toggleGroup(groupIdx)}
                       aria-expanded={!isGroupCollapsed}
-                      className="w-full flex items-center justify-between px-3 mb-2"
+                      className="w-full flex items-center justify-between px-3 mb-1.5"
                     >
                       <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-muted-foreground select-none">
                         {group.title}
@@ -266,7 +267,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                           to={item.href}
                           onClick={onClose}
                           className={cn(
-                            "relative group flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-all duration-200",
+                            "relative group flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-200",
                             isActive
                               ? "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/10"
                               : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
@@ -312,10 +313,10 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           )}
         </nav>
 
-        <div className="px-3 shrink-0">
+        <div className="px-3 pt-2 pb-4 mt-auto shrink-0">
           <div className="h-px bg-border/40 mb-1" />
           {user && (
-            <div className="flex items-center gap-3 px-3 py-2.5 mb-1">
+            <div className="flex items-center gap-3 px-3 py-2 mb-1">
               <div
                 className="w-8 h-8 rounded-xl flex items-center justify-center text-white text-xs font-bold shrink-0"
                 style={{ background: "linear-gradient(135deg, #3b82f6, #1d4ed8)" }}
@@ -335,7 +336,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           <Link to="/profil"
             onClick={onClose}
             className={cn(
-              "flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-all duration-200",
+              "flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-200",
               pathname === "/profil"
                 ? "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/10"
                 : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
@@ -346,11 +347,12 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           </Link>
           <button
             onClick={logoutModal.show}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all duration-200"
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all duration-200"
           >
             <LogOut size={16} className="shrink-0" />
             Keluar
           </button>
+        </div>
         </div>
       </aside>
 

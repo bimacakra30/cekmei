@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Search, ChevronLeft, ChevronRight, Loader2, ExternalLink, X, Eye, AlertCircle } from "lucide-react";
+import { Search, ChevronLeft, ChevronRight, Loader2, ExternalLink, X, Eye, AlertCircle, Download, Share2 } from "lucide-react";
 import { formatRupiah, formatDate } from "@/lib/utils";
-import { cn } from "@/lib/utils";
 import { statusConfig } from "@/lib/status-config";
 import { CeirResultRenderer } from "./ceir-result-renderer";
 import { CeirResultsData, OrderResult, isCeirResults, getServiceLabel, StatusCatatan } from "@/lib/ceir-helpers";
+import { downloadImeiCertificatePng, shareImeiCertificatePng } from "@/lib/imei-certificate";
 import { useOrderHistory } from "@/hooks/use-order-history";
 import { Link } from "react-router-dom";
 type HistoryOrder = {
@@ -53,6 +53,48 @@ function DetailModal({
   const isRoamer = currentOrder.roamerMonths !== null;
   const isPolling = isRoamer && (currentOrder.status === "PENDING" || currentOrder.status === "PROCESSING");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [exporting, setExporting] = useState<"download" | "share" | null>(null);
+
+  const canExportProof =
+    !isRoamer && currentOrder.status === "SUCCESS" && Boolean(currentOrder.results);
+  const canNativeShare =
+    typeof navigator !== "undefined" && typeof navigator.share === "function";
+
+  const handleDownloadProof = async () => {
+    setExporting("download");
+    try {
+      await downloadImeiCertificatePng({
+        orderId: currentOrder.orderId,
+        serviceName: currentOrder.serviceName,
+        imeiList: currentOrder.imeiList,
+        status: currentOrder.status,
+        createdAt: currentOrder.createdAt,
+        results: currentOrder.results,
+      });
+    } catch {
+      // handled silently
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleShareProof = async () => {
+    setExporting("share");
+    try {
+      await shareImeiCertificatePng({
+        orderId: currentOrder.orderId,
+        serviceName: currentOrder.serviceName,
+        imeiList: currentOrder.imeiList,
+        status: currentOrder.status,
+        createdAt: currentOrder.createdAt,
+        results: currentOrder.results,
+      });
+    } catch {
+      // handled silently
+    } finally {
+      setExporting(null);
+    }
+  };
 
   useEffect(() => {
     if (!isPolling) return;
@@ -76,9 +118,14 @@ function DetailModal({
   }, [isPolling, currentOrder.orderId, currentOrder.status, currentOrder.statusNote, onOrderPatch]);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const handleEsc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     document.addEventListener("keydown", handleEsc);
-    return () => document.removeEventListener("keydown", handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", handleEsc);
+    };
   }, [onClose]);
 
   const hasCeirResults = currentOrder.results && isCeirResults(currentOrder.results);
@@ -211,10 +258,44 @@ function DetailModal({
           )}
         </div>
 
-        <div className="shrink-0 border-t border-border px-6 py-4 flex items-center justify-end gap-3">
+        <div className="shrink-0 border-t border-border px-4 sm:px-6 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-2.5">
+          {canExportProof ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadProof}
+                disabled={exporting !== null}
+                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2.5 rounded-xl gradient-brand text-white text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {exporting === "download" ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Download size={14} />
+                )}
+                Unduh Bukti (PNG)
+              </button>
+              {canNativeShare && (
+                <button
+                  type="button"
+                  onClick={handleShareProof}
+                  disabled={exporting !== null}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-border text-xs sm:text-sm font-semibold text-foreground hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {exporting === "share" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Share2 size={14} />
+                  )}
+                  Bagikan
+                </button>
+              )}
+            </div>
+          ) : (
+            <div />
+          )}
           <button
             onClick={onClose}
-            className="px-5 py-2.5 rounded-xl border border-border text-sm font-semibold text-foreground hover:bg-muted transition-colors"
+            className="px-4 sm:px-5 py-2.5 rounded-xl border border-border text-xs sm:text-sm font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
           >
             Tutup
           </button>

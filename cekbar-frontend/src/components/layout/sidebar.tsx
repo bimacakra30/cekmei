@@ -333,7 +333,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           </Link>
           <button
             onClick={logoutModal.show}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all duration-200"
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all duration-200"
           >
             <LogOut size={16} className="shrink-0" />
             Keluar

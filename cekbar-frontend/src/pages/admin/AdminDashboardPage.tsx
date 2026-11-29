@@ -1,5 +1,4 @@
-import { lazy, Suspense } from "react";
-import { useState, useEffect, useCallback } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { formatRupiah, formatDate } from "@/lib/utils";
 import {
   Loader2, RefreshCw, TrendingUp, Wallet,
@@ -33,7 +32,90 @@ type RecentOrder = {
   amount: number; status: string; paymentType: string | null; date: string;
 };
 
+function ChartsSkeleton({ showTopServices }: { showTopServices: boolean }) {
+  return (
+    <>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 bg-card rounded-xl border border-border p-5 h-[304px] flex flex-col justify-between">
+          <div className="space-y-1.5">
+            <div className="h-4 w-36 bg-muted rounded animate-skeleton" />
+            <div className="h-3 w-24 bg-muted rounded animate-skeleton" />
+          </div>
+          <div className="h-[220px] bg-muted/40 rounded-lg animate-skeleton" />
+        </div>
+        <div className="bg-card rounded-xl border border-border p-5 h-[304px] flex flex-col justify-between">
+          <div className="space-y-1.5">
+            <div className="h-4 w-32 bg-muted rounded animate-skeleton" />
+            <div className="h-3 w-28 bg-muted rounded animate-skeleton" />
+          </div>
+          <div className="h-[180px] bg-muted/40 rounded-lg animate-skeleton" />
+        </div>
+      </div>
+      {showTopServices && (
+        <div className="bg-card rounded-xl border border-border p-5 h-[264px] flex flex-col justify-between">
+          <div className="space-y-1.5">
+            <div className="h-4 w-28 bg-muted rounded animate-skeleton" />
+            <div className="h-3 w-40 bg-muted rounded animate-skeleton" />
+          </div>
+          <div className="h-[180px] bg-muted/40 rounded-lg animate-skeleton" />
+        </div>
+      )}
+    </>
+  );
+}
 
+function LazyChartsSection({
+  dailyRevenue,
+  statusChart,
+  topServices,
+}: {
+  dailyRevenue: DailyRevenue[];
+  statusChart: StatusChart[];
+  topServices: TopService[];
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (visible) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "150px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  return (
+    <div ref={containerRef} className="space-y-6">
+      {visible ? (
+        <Suspense fallback={<ChartsSkeleton showTopServices={topServices.length > 0} />}>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <RevenueChart data={dailyRevenue} />
+            <StatusPieChart data={statusChart} />
+          </div>
+
+          {topServices.length > 0 && (
+            <TopServicesChart data={topServices} />
+          )}
+        </Suspense>
+      ) : (
+        <ChartsSkeleton showTopServices={topServices.length > 0} />
+      )}
+    </div>
+  );
+}
 
 function RevenueCard({
   label, value, icon: Icon, gradient,
@@ -51,7 +133,7 @@ function RevenueCard({
             <Icon size={17} className="text-white" />
           </div>
         </div>
-        <p className="text-xs text-white/75 mb-1">{label}</p>
+        <p className="text-xs text-white/95 mb-1">{label}</p>
         <p className="text-xl font-bold text-white tracking-tight">{formatRupiah(value)}</p>
       </div>
     </div>
@@ -111,12 +193,41 @@ export default function AdminDashboardPage() {
     finally { setLoading(false); setRefreshing(false); }
   }, []);
 
-  useEffect(() => { fetchStats(timeRange); }, [timeRange]); // eslint-disable-line
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const res = await fetch(`/api/admin/stats?range=${timeRange}`, { cache: "no-store" });
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          setStats(data.stats);
+          setDailyRevenue(data.charts?.dailyRevenue ?? []);
+          setStatusChart(data.charts?.statusChart ?? []);
+          setTopServices(data.charts?.topServices ?? []);
+          setRecentOrders(data.recentOrders ?? []);
+        }
+      } catch {}
+      finally {
+        if (!cancelled) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [timeRange]);
+
+  const handleRangeChange = (nextRange: "today" | "week" | "month") => {
+    if (nextRange === timeRange) return;
+    setLoading(true);
+    setTimeRange(nextRange);
+  };
 
   const rangeLabel = timeRange === "today" ? "Hari Ini" : timeRange === "week" ? "7 Hari" : "30 Hari";
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6">
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -127,6 +238,7 @@ export default function AdminDashboardPage() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => fetchStats(timeRange, true)}
+            aria-label="Muat ulang data"
             className="p-2 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
           >
             <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
@@ -135,7 +247,7 @@ export default function AdminDashboardPage() {
             {(["today","week","month"] as const).map((r) => (
               <button
                 key={r}
-                onClick={() => setTimeRange(r)}
+                onClick={() => handleRangeChange(r)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all duration-150 ${
                   timeRange === r
                     ? "bg-card text-foreground shadow-sm border border-border"
@@ -151,9 +263,17 @@ export default function AdminDashboardPage() {
       </div>
 
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-20 gap-3">
-          <Loader2 size={24} className="animate-spin text-brand-primary" />
-          <p className="text-sm text-muted-foreground">Memuat data...</p>
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="rounded-xl p-5 bg-muted/60 border border-border h-[128px] animate-skeleton" />
+            ))}
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="rounded-xl p-4 bg-card border border-border h-[82px] animate-skeleton" />
+            ))}
+          </div>
         </div>
       ) : (
         <>
@@ -168,20 +288,20 @@ export default function AdminDashboardPage() {
               label={`Setoran ke Seller · ${rangeLabel}`}
               value={stats.totalSeller}
               icon={Wallet}
-              gradient="bg-gradient-to-br from-violet-500 to-violet-600"
+              gradient="bg-gradient-to-br from-violet-600 to-violet-700"
             />
             <RevenueCard
               label={`Pendapatan Bersih · ${rangeLabel}`}
               value={stats.netRevenue}
               icon={TrendingUp}
-              gradient="bg-gradient-to-br from-emerald-500 to-emerald-600"
+              gradient="bg-gradient-to-br from-emerald-700 to-emerald-800"
             />
             {stats.ceirBalance !== null && (
               <RevenueCard
                 label="Saldo CEIR"
                 value={stats.ceirBalance}
                 icon={CreditCard}
-                gradient="bg-gradient-to-br from-sky-500 to-sky-600"
+                gradient="bg-gradient-to-br from-sky-700 to-sky-800"
               />
             )}
           </div>
@@ -214,14 +334,11 @@ export default function AdminDashboardPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <RevenueChart data={dailyRevenue} />
-            <StatusPieChart data={statusChart} />
-          </div>
-
-          {topServices.length > 0 && (
-            <TopServicesChart data={topServices} />
-          )}
+          <LazyChartsSection
+            dailyRevenue={dailyRevenue}
+            statusChart={statusChart}
+            topServices={topServices}
+          />
 
           <div className="bg-card rounded-xl border border-border overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border">

@@ -70,7 +70,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
           {adminNavigation.map((group, groupIdx) => (
             <div key={groupIdx} className={cn(groupIdx > 0 && "mt-5")}>
               {group.title && (
-                <p className="px-3 mb-2 text-[10px] font-bold uppercase tracking-[0.15em] text-muted-foreground/50">
+                <p className="px-3 mb-2 text-[10px] font-bold uppercase tracking-[0.15em] text-muted-foreground">
                   {group.title}
                 </p>
               )}
@@ -107,7 +107,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
                     />
                     <span className="flex-1 min-w-0 truncate">{item.label}</span>
                     {item.superadminOnly && (
-                      <span className="px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/15">
+                      <span className="px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider rounded-md bg-amber-500/10 text-amber-800 dark:text-amber-400 border border-amber-500/15">
                         SA
                       </span>
                     )}
@@ -136,7 +136,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
                 </p>
                 <p className={cn(
                   "text-[10px] font-semibold truncate",
-                  isSuperadmin ? "text-amber-500" : "text-blue-500"
+                  isSuperadmin ? "text-amber-700 dark:text-amber-400" : "text-blue-700 dark:text-blue-400"
                 )} suppressHydrationWarning>
                   {isSuperadmin ? "Superadmin" : "Admin"}
                 </p>
@@ -157,7 +157,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
           </Link>
           <button
             onClick={logoutModal.show}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all duration-200"
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all duration-200"
           >
             <LogOut size={16} className="shrink-0" />
             Keluar
@@ -165,7 +165,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
         </div>
 
         <div className="px-5 py-3 shrink-0">
-          <p className="text-[10px] text-muted-foreground/40 font-medium">
+          <p className="text-[10px] text-muted-foreground font-medium">
             © 2026 Cekbar
           </p>
         </div>

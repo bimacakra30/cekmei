@@ -5,9 +5,12 @@ import { AuthLayout } from "@/layouts/AuthLayout";
 import { MainLayout } from "@/layouts/MainLayout";
 import DashboardPage from "@/pages/main/DashboardPage";
 
-const AdminLayout = lazy(() =>
-  import("@/layouts/AdminLayout").then((m) => ({ default: m.AdminLayout }))
-);
+const AdminLayout = lazy(() => {
+  if (typeof window !== "undefined" && /^\/admin\/?$/.test(window.location.pathname)) {
+    void import("@/pages/admin/AdminDashboardPage");
+  }
+  return import("@/layouts/AdminLayout").then((m) => ({ default: m.AdminLayout }));
+});
 
 const HomePage = lazy(() => import("@/pages/HomePage"));
 const ContactPage = lazy(() => import("@/pages/ContactPage"));

@@ -81,7 +81,7 @@ export function RecentOrdersTable({ orders }: RecentOrdersTableProps) {
                       <span className="text-[12px] font-mono text-muted-foreground">
                         {order.imeiList[0]}
                         {order.imeiList.length > 1 && (
-                          <span className="text-[11px] ml-1.5 text-blue-500 font-semibold">
+                          <span className="text-[11px] ml-1.5 text-blue-700 dark:text-blue-400 font-semibold">
                             +{order.imeiList.length - 1} lainnya
                           </span>
                         )}

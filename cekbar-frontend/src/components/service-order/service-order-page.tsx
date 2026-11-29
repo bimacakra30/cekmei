@@ -77,6 +77,15 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
   const service = services[selectedIndex];
 
   useEffect(() => {
+    if (!showTnC && !showUnblockInfo) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [showTnC, showUnblockInfo]);
+
+  useEffect(() => {
     if (showUnblockInfo) {
       setSessionFlag("unblock_info_shown");
     }
@@ -495,11 +504,11 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
 
       {showTnC && createPortal(
         <div
-          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-3 sm:p-4"
           onClick={(e) => { if (e.target === e.currentTarget) setShowTnC(false); }}
         >
-          <div className="relative w-full max-w-2xl bg-card rounded-xl border border-border animate-fade-in flex flex-col" style={{ maxHeight: "calc(100vh - 2rem)" }}>
-            <div className="flex items-center justify-between px-6 py-4 border-b border-border shrink-0">
+          <div className="relative w-full max-w-2xl max-h-[85dvh] bg-card rounded-xl border border-border animate-fade-in flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-border shrink-0">
               <div>
                 <h2 className="text-base font-bold text-foreground">Syarat &amp; Ketentuan</h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
@@ -514,7 +523,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 <X size={18} />
               </button>
             </div>
-            <div className="p-6 overflow-y-auto">
+            <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain min-h-0">
               <Suspense fallback={<div className="py-10 flex justify-center"><Loader2 size={20} className="animate-spin text-muted-foreground" /></div>}>
                 <SyaratKetentuanContent />
               </Suspense>
@@ -612,12 +621,12 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
 
       {showUnblockInfo && createPortal(
         <div
-          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-3 sm:p-4"
           onClick={(e) => { if (e.target === e.currentTarget) setShowUnblockInfo(false); }}
         >
-          <div className="relative w-full max-w-lg bg-card rounded-xl border border-border animate-fade-in flex flex-col" style={{ maxHeight: "calc(100vh - 2rem)" }}>
+          <div className="relative w-full max-w-lg max-h-[85dvh] bg-card rounded-xl border border-border animate-fade-in flex flex-col overflow-hidden">
 
-            <div className="flex items-center justify-between px-6 py-4 border-b border-border shrink-0">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-border shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-lg bg-amber-500/10 flex items-center justify-center shrink-0">
                   <Info size={18} className="text-amber-500" />
@@ -636,7 +645,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
               </button>
             </div>
 
-            <div className="p-6 space-y-4 overflow-y-auto">
+            <div className="p-4 sm:p-6 space-y-3.5 sm:space-y-4 overflow-y-auto overscroll-contain min-h-0">
 
               <div className="flex gap-3 p-4 bg-muted/60 border border-border rounded-lg">
                 <Clock size={18} className="text-muted-foreground shrink-0 mt-0.5" />

@@ -91,10 +91,10 @@ function DetailModal({
     <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
       <div
-        className="relative bg-card rounded-2xl border border-border shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col animate-fade-in"
+        className="relative bg-card rounded-2xl border border-border shadow-2xl w-full max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden animate-fade-in"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="shrink-0 border-b border-border px-6 py-4 flex items-start justify-between">
+        <div className="shrink-0 border-b border-border px-4 sm:px-6 py-3.5 sm:py-4 flex items-start justify-between">
           <div>
             <h3 className="text-lg font-bold text-foreground">Detail Order</h3>
             <p className="text-xs font-mono text-muted-foreground mt-0.5">{currentOrder.orderId}</p>
@@ -108,7 +108,7 @@ function DetailModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain min-h-0 px-4 sm:px-6 py-4 sm:py-5 space-y-5">
 
           <div className="border-b border-border pb-3">
             <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">

@@ -174,20 +174,29 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     fetchServices();
   }, []);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isOpen]);
+
   const navigation: NavGroup[] = [...staticNavBefore, ...dynamicNav, ...staticNavAfter];
 
   return (
     <>
       {isOpen && (
         <div
-          className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden"
+          className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden touch-none"
           onClick={onClose}
         />
       )}
 
       <aside
         className={cn(
-          "fixed top-0 left-0 h-screen z-50 flex flex-col w-[260px] print:hidden",
+          "fixed top-0 left-0 h-dvh z-50 flex flex-col w-[260px] print:hidden",
           "transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]",
           isOpen ? "translate-x-0" : "-translate-x-full",
           "lg:translate-x-0 lg:z-30",
@@ -211,7 +220,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
 
         <div className="mx-5 h-px bg-border/60" />
 
-        <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 flex flex-col">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain min-h-0 flex flex-col pb-[env(safe-area-inset-bottom)]">
         <nav className="flex-1 px-3 py-3 space-y-0.5">
           {!loaded && dynamicNav.length === 0 ? (
             <>

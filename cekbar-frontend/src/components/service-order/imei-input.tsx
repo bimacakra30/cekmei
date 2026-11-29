@@ -94,13 +94,18 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
 
   useEffect(() => {
     if (!scanOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !scanning) {
         closeScanModal();
       }
     };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKey);
+    };
   }, [scanOpen, scanning, closeScanModal]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -319,24 +324,24 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
 
       {scanOpen && typeof document !== "undefined" && createPortal(
         <div
-          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
             if (e.target === e.currentTarget && !scanning) closeScanModal();
           }}
         >
-          <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-xl max-h-[85dvh] flex flex-col overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-border shrink-0">
-              <div className="flex items-center gap-2.5">
+            <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 sm:py-4 border-b border-border shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-8 h-8 rounded-lg bg-brand-primary/10 flex items-center justify-center shrink-0">
                   <ScanLine size={16} className="text-brand-primary" />
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-foreground">Scan IMEI dari Screenshot *#06#</h3>
-                  <p className="text-[11px] text-muted-foreground">
-                    Pilih IMEI yang ingin dimasukkan · Gambar diproses lokal di perangkat Anda
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-foreground truncate">Scan IMEI dari Screenshot *#06#</h3>
+                  <p className="text-[11px] text-muted-foreground truncate">
+                    Pilih IMEI yang ingin dimasukkan
                   </p>
                 </div>
               </div>
@@ -345,14 +350,14 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                 onClick={closeScanModal}
                 disabled={scanning}
                 aria-label="Tutup modal scan IMEI"
-                className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors disabled:opacity-40"
+                className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors disabled:opacity-40 shrink-0"
               >
                 <X size={18} />
               </button>
             </div>
 
             {/* Body */}
-            <div className="p-5 overflow-y-auto space-y-4">
+            <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain min-h-0 space-y-3.5 sm:space-y-4">
               {previewUrl && (
                 <div className="rounded-xl border border-border bg-muted/30 overflow-hidden">
                   <div className="flex items-center justify-between px-3 py-2 border-b border-border/70 bg-muted/40">
@@ -427,7 +432,7 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                       setIsDragging(false);
                     }}
                     className={cn(
-                      "h-60 sm:h-64 overflow-auto p-3 grid place-items-center bg-black/[0.03] dark:bg-black/25",
+                      "h-40 sm:h-60 overflow-auto overscroll-contain p-3 grid place-items-center bg-black/[0.03] dark:bg-black/25",
                       zoomScale > 1
                         ? isDragging
                           ? "cursor-grabbing select-none"
@@ -589,15 +594,15 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
             </div>
 
             {/* Footer */}
-            <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-t border-border bg-muted/20 shrink-0">
+            <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-t border-border bg-muted/20 shrink-0">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={scanning}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-foreground border border-border rounded-lg bg-card hover:bg-muted transition-colors disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-foreground border border-border rounded-lg bg-card hover:bg-muted transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Upload size={13} />
-                Pilih Gambar Lain
+                Ganti Gambar
               </button>
 
               <div className="flex items-center gap-2">
@@ -605,7 +610,7 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                   type="button"
                   onClick={closeScanModal}
                   disabled={scanning}
-                  className="px-3.5 py-2 text-xs font-medium text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted transition-colors disabled:opacity-40"
+                  className="hidden sm:inline-flex px-3.5 py-2 text-xs font-medium text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted transition-colors disabled:opacity-40 whitespace-nowrap"
                 >
                   Batal
                 </button>
@@ -614,7 +619,7 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                     type="button"
                     onClick={handleApplyScanned}
                     disabled={scanning || selectedImeis.length === 0}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white gradient-brand rounded-lg hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs font-semibold text-white gradient-brand rounded-lg hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Check size={13} />
                     Gunakan {selectedImeis.length} IMEI

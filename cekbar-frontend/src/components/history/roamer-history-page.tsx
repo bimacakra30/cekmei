@@ -104,18 +104,18 @@ function DetailModal({
   const StatusIcon = sc.icon;
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-start justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto" role="dialog" aria-modal="true" onClick={onClose}>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4" role="dialog" aria-modal="true" onClick={onClose}>
       <div
-        className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-2xl my-8 animate-fade-in overflow-hidden"
+        className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85dvh] flex flex-col animate-fade-in overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-5 border-b border-border">
-          <div className="flex items-center justify-between">
-            <div>
+        <div className="px-4 sm:px-6 py-4 border-b border-border shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
               <h3 className="text-base font-semibold text-foreground">Detail Pesanan</h3>
-              <p className="text-xs text-muted-foreground mt-0.5 font-mono">{currentOrder.orderId}</p>
+              <p className="text-xs text-muted-foreground mt-0.5 font-mono truncate">{currentOrder.orderId}</p>
             </div>
-            <span className={cn("inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold", sc.pill)}>
+            <span className={cn("inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold shrink-0", sc.pill)}>
               <StatusIcon size={13} />
               {sc.label}
               {isPolling && <Loader2 size={11} className="animate-spin ml-1" />}
@@ -123,7 +123,7 @@ function DetailModal({
           </div>
         </div>
 
-        <div className="px-5 sm:px-6 py-5 space-y-5">
+        <div className="px-4 sm:px-6 py-4 sm:py-5 space-y-5 overflow-y-auto overscroll-contain min-h-0 flex-1">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <InfoCell label="Order ID" value={currentOrder.orderId} mono />
             {currentOrder.dhruOrderId && (

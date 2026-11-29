@@ -90,8 +90,8 @@ export function CekbarLogo({
 }: CekbarLogoProps) {
   const resolvedIconSize = iconSize ?? logoIconSize[size];
   const subtitleColor = variant === "dark"
-    ? "text-blue-200/75"
-    : "text-blue-500/60 dark:text-blue-400/50";
+    ? "text-blue-100"
+    : "text-blue-700 dark:text-blue-300";
 
   return (
     <span className={cn("inline-flex items-center gap-2.5", className)}>

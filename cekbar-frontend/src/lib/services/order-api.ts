@@ -120,15 +120,24 @@ export async function placeOrder(params: {
 }
 
 /**
+ * Hitung statistik pesanan dari daftar order yang sudah di-fetch
+ */
+export function computeOrderStats(orders: Order[]): { total: number; pending: number; failed: number } {
+  return {
+    total: orders.length,
+    pending: orders.filter(
+      (o) => o.status === "PENDING" || o.status === "PROCESSING" || o.status === "PENDING_PAYMENT"
+    ).length,
+    failed: orders.filter((o) => o.status === "FAILED").length,
+  };
+}
+
+/**
  * Statistik pesanan untuk dashboard
  */
 export async function getOrderStats(): Promise<{ total: number; pending: number; failed: number }> {
   const orders = await getOrders();
-  return {
-    total: orders.length,
-    pending: orders.filter((o) => o.status === "PENDING" || o.status === "PROCESSING" || o.status === "PENDING_PAYMENT").length,
-    failed: orders.filter((o) => o.status === "FAILED").length,
-  };
+  return computeOrderStats(orders);
 }
 
 /**

@@ -190,6 +190,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           <button
             onClick={onClose}
             className="lg:hidden p-1.5 rounded-lg hover:bg-muted transition-colors"
+            aria-label="Tutup menu"
           >
             <X size={16} className="text-muted-foreground" />
           </button>
@@ -221,13 +222,13 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                       aria-expanded={!isGroupCollapsed}
                       className="w-full flex items-center justify-between px-3 mb-2"
                     >
-                      <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-muted-foreground/50 select-none">
+                      <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-muted-foreground select-none">
                         {group.title}
                       </span>
                       <ChevronDown
                         size={11}
                         className={cn(
-                          "text-muted-foreground/40 transition-transform duration-200",
+                          "text-muted-foreground transition-transform duration-200",
                           isGroupCollapsed && "-rotate-90"
                         )}
                       />
@@ -276,7 +277,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                           <span className="flex-1 min-w-0">
                             <span className="block leading-snug truncate">{labelLines[0]}</span>
                             {labelLines[1] && (
-                              <span className="block text-[11px] leading-snug mt-0.5 text-muted-foreground/60 truncate">
+                              <span className="block text-[11px] leading-snug mt-0.5 text-muted-foreground truncate">
                                 {labelLines[1]}
                               </span>
                             )}
@@ -340,7 +341,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         </div>
 
         <div className="px-5 py-3 shrink-0">
-          <p className="text-[10px] text-muted-foreground/40 font-medium">
+          <p className="text-[10px] text-muted-foreground font-medium">
             Cekbar v1.0 — Phase 1
           </p>
         </div>

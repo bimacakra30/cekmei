@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
 import { StatCard } from "./stat-card";
 import { RecentOrdersTable } from "./recent-orders-table";
-import { DashboardSkeleton } from "./dashboard-skeleton";
-import { getOrders, getOrderStats } from "@/lib/services";
+import { DashboardDataSkeleton } from "./dashboard-skeleton";
+import { computeOrderStats, getOrders } from "@/lib/services";
 import type { Order } from "@/types";
 import { X, Send, Music, ArrowRight } from "lucide-react";
 import { setSessionFlag, isSessionFlagActive } from "@/lib/session-flag";
@@ -11,41 +12,41 @@ import { useAuth } from "@/hooks/use-auth";
 
 export function DashboardContent() {
   const [orders, setOrders] = useState<Order[]>([]);
-  const [stats, setStats] = useState({ total: 0, pending: 0, failed: 0 });
   const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
+  const [showModal, setShowModal] = useState(() => !isSessionFlagActive("dashboard_info_modal_shown"));
   const { user, resellerInfo } = useAuth();
 
+  const stats = useMemo(() => computeOrderStats(orders), [orders]);
+
   useEffect(() => {
+    let cancelled = false;
     async function fetchData() {
       setLoading(true);
       try {
-        const [orderData, statsData] = await Promise.all([
-          getOrders(),
-          getOrderStats(),
-        ]);
-        setOrders(orderData);
-        setStats(statsData);
+        const orderData = await getOrders();
+        if (!cancelled) {
+          setOrders(orderData);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
     fetchData();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    if (!isSessionFlagActive("dashboard_info_modal_shown")) {
-      setShowModal(true);
+    if (showModal) {
       setSessionFlag("dashboard_info_modal_shown");
     }
-  }, []);
-
-  if (loading) {
-    return <DashboardSkeleton />;
-  }
+  }, [showModal]);
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6">
 
       {/* Info Modal */}
       {showModal && createPortal(
@@ -126,17 +127,17 @@ export function DashboardContent() {
             <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
               Selamat datang kembali!
             </h2>
-            <p className="text-sm text-white/65 mt-1.5 max-w-md leading-relaxed">
+            <p className="text-sm text-blue-50 mt-1.5 max-w-md leading-relaxed">
               Pilih layanan di sidebar untuk memulai pengecekan IMEI.
             </p>
           </div>
-          <a
-            href="/layanan/cek-imei"
+          <Link
+            to="/layanan/cek-imei"
             className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-brand-primary text-sm font-semibold hover:bg-white/90 transition-colors shrink-0"
           >
             Mulai Cek IMEI
             <ArrowRight size={15} />
-          </a>
+          </Link>
         </div>
       </section>
 
@@ -162,38 +163,44 @@ export function DashboardContent() {
         </section>
       )}
 
-      <section>
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-foreground">Ringkasan Pesanan</h3>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <StatCard
-            icon="FileText"
-            iconColor="#3B82F6"
-            iconBg="#3B82F612"
-            value={stats.total}
-            label="Total Pesanan"
-          />
-          <StatCard
-            icon="Clock"
-            iconColor="#F59E0B"
-            iconBg="#F59E0B12"
-            value={stats.pending}
-            label="Pesanan Pending"
-          />
-          <StatCard
-            icon="XCircle"
-            iconColor="#EF4444"
-            iconBg="#EF444412"
-            value={stats.failed}
-            label="Pesanan Gagal"
-          />
-        </div>
-      </section>
+      {loading ? (
+        <DashboardDataSkeleton />
+      ) : (
+        <>
+          <section>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-foreground">Ringkasan Pesanan</h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <StatCard
+                icon="FileText"
+                iconColor="#3B82F6"
+                iconBg="#3B82F612"
+                value={stats.total}
+                label="Total Pesanan"
+              />
+              <StatCard
+                icon="Clock"
+                iconColor="#F59E0B"
+                iconBg="#F59E0B12"
+                value={stats.pending}
+                label="Pesanan Pending"
+              />
+              <StatCard
+                icon="XCircle"
+                iconColor="#EF4444"
+                iconBg="#EF444412"
+                value={stats.failed}
+                label="Pesanan Gagal"
+              />
+            </div>
+          </section>
 
-      <section>
-        <RecentOrdersTable orders={orders} />
-      </section>
+          <section>
+            <RecentOrdersTable orders={orders} />
+          </section>
+        </>
+      )}
 
     </div>
   );

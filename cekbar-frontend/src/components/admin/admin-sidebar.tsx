@@ -58,6 +58,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
           <button
             onClick={onClose}
             className="lg:hidden p-1.5 rounded-lg hover:bg-muted transition-colors"
+            aria-label="Tutup menu"
           >
             <X size={16} className="text-muted-foreground" />
           </button>

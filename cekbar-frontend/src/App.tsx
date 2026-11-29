@@ -3,7 +3,11 @@ import { lazy, Suspense } from "react";
 
 import { AuthLayout } from "@/layouts/AuthLayout";
 import { MainLayout } from "@/layouts/MainLayout";
-import { AdminLayout } from "@/layouts/AdminLayout";
+import DashboardPage from "@/pages/main/DashboardPage";
+
+const AdminLayout = lazy(() =>
+  import("@/layouts/AdminLayout").then((m) => ({ default: m.AdminLayout }))
+);
 
 const HomePage = lazy(() => import("@/pages/HomePage"));
 const ContactPage = lazy(() => import("@/pages/ContactPage"));
@@ -15,7 +19,6 @@ const RegisterPage = lazy(() => import("@/pages/auth/RegisterPage"));
 const ForgotPasswordPage = lazy(() => import("@/pages/auth/ForgotPasswordPage"));
 const ResetPasswordPage = lazy(() => import("@/pages/auth/ResetPasswordPage"));
 
-const DashboardPage = lazy(() => import("@/pages/main/DashboardPage"));
 const ProfilePage = lazy(() => import("@/pages/main/ProfilePage"));
 const PaymentPage = lazy(() => import("@/pages/main/PaymentPage"));
 const TermsPage = lazy(() => import("@/pages/main/TermsPage"));

@@ -54,6 +54,26 @@ export function getPageInfo(pathname: string): { title: string; subtitle: string
     return { title: "Detail Pembayaran", subtitle: "Pembayaran via QRIS GoPay" };
   }
 
+  if (pathname === "/saldo/topup") {
+    return { title: "Top Up Saldo", subtitle: "Isi saldo akun melalui QRIS" };
+  }
+
+  if (pathname.startsWith("/saldo/bayar/")) {
+    return { title: "Pembayaran Top Up", subtitle: "Selesaikan pembayaran QRIS" };
+  }
+
+  if (pathname.startsWith("/saldo/invoice/")) {
+    return { title: "Invoice Top Up", subtitle: "Bukti transaksi pengisian saldo" };
+  }
+
+  if (pathname === "/riwayat/topup") {
+    return { title: "Riwayat Top Up", subtitle: "Daftar seluruh transaksi isi saldo Anda" };
+  }
+
+  if (pathname === "/riwayat/saldo") {
+    return { title: "Riwayat Saldo", subtitle: "Pantau seluruh saldo masuk dan keluar" };
+  }
+
   if (pathname.startsWith("/layanan/")) {
     const slug = pathname.split("/").pop() || "";
     const subtitleVal = getSubtitle(`/layanan/${slug}`);

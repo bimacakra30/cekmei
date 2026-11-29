@@ -36,6 +36,7 @@ pub struct AppState {
     pub register_limiter: RateLimiter,
     pub verify_limiter: RateLimiter,
     pub forgot_limiter: RateLimiter,
+    pub topup_limiter: RateLimiter,
 }
 
 #[tokio::main]
@@ -81,6 +82,8 @@ async fn main() {
         verify_limiter: RateLimiter::new(5, Duration::from_secs(15 * 60)),
         // 2 per 5 min
         forgot_limiter: RateLimiter::new(2, Duration::from_secs(5 * 60)),
+        // 10 per 10 min per user
+        topup_limiter: RateLimiter::new(10, Duration::from_secs(10 * 60)),
 
         config,
     });

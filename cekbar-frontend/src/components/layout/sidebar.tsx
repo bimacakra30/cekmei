@@ -52,6 +52,14 @@ const staticNavAfter: NavGroup[] = [
       { label: "Riwayat Add Roamer", href: "/riwayat/add-roamer", icon: "History" },
     ],
   },
+  {
+    title: "SALDO & PEMBAYARAN",
+    items: [
+      { label: "Top Up Saldo", href: "/saldo/topup", icon: "CreditCard" },
+      { label: "Riwayat Top Up", href: "/riwayat/topup", icon: "History" },
+      { label: "Riwayat Saldo", href: "/riwayat/saldo", icon: "ArrowLeftRight" },
+    ],
+  },
 ];
 
 function getServiceIcon(serviceName: string, groupName: string): string {
@@ -174,7 +182,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
 
       <aside
         className={cn(
-          "fixed top-0 left-0 h-screen z-50 flex flex-col w-[260px]",
+          "fixed top-0 left-0 h-screen z-50 flex flex-col w-[260px] print:hidden",
           "transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]",
           isOpen ? "translate-x-0" : "-translate-x-full",
           "lg:translate-x-0 lg:z-30",

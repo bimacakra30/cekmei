@@ -29,6 +29,7 @@ interface ServiceRow {
   category: string | null;
   buy_price: number;
   sell_price: number;
+  reseller_price: number | null;
   time_info: string;
   info: string;
   is_active: number;
@@ -49,6 +50,7 @@ const EMPTY_FORM = {
   category: "" as string,
   buy_price: "",
   sell_price: "",
+  reseller_price: "",
   time_info: "",
   info: "",
   is_active: true,
@@ -64,6 +66,8 @@ export default function AdminLayananPage() {
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editSellPrice, setEditSellPrice] = useState("");
+  const [editingResellerId, setEditingResellerId] = useState<number | null>(null);
+  const [editResellerPrice, setEditResellerPrice] = useState("");
   const [savingId, setSavingId] = useState<number | null>(null);
   const [autoSynced, setAutoSynced] = useState(false);
   const [lastSyncedInfo, setLastSyncedInfo] = useState<string | null>(null);
@@ -250,6 +254,33 @@ export default function AdminLayananPage() {
     }
   }
 
+  async function saveResellerPrice(service: ServiceRow) {
+    const trimmed = editResellerPrice.trim();
+    const parsed = trimmed === "" ? null : Number(trimmed);
+    if (parsed !== null && (isNaN(parsed) || parsed < 0)) return;
+    const normalized = parsed !== null && parsed > 0 ? parsed : null;
+
+    try {
+      setSavingId(service.id);
+      const res = await fetch(`/api/admin/services/${service.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reseller_price: normalized }),
+      });
+      if (res.ok) {
+        setServices((prev) =>
+          prev.map((s) =>
+            s.id === service.id ? { ...s, reseller_price: normalized } : s
+          )
+        );
+        setEditingResellerId(null);
+      }
+    } catch {
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   const allSelected = services.length > 0 && selectedIds.size === services.length;
   const someSelected = selectedIds.size > 0 && selectedIds.size < services.length;
 
@@ -364,6 +395,7 @@ export default function AdminLayananPage() {
       category: service.category ?? "",
       buy_price: String(service.buy_price),
       sell_price: String(service.sell_price),
+      reseller_price: service.reseller_price != null && service.reseller_price > 0 ? String(service.reseller_price) : "",
       time_info: service.time_info ?? "",
       info: service.info ?? "",
       is_active: Boolean(service.is_active),
@@ -387,6 +419,12 @@ export default function AdminLayananPage() {
   async function createService() {
     if (!form.service_name.trim()) { setFormError("Nama layanan wajib diisi"); return; }
     if (!form.group_name.trim()) { setFormError("Nama grup wajib diisi"); return; }
+    const resellerVal = form.reseller_price.trim() === "" ? null : Number(form.reseller_price);
+    if (resellerVal !== null && (isNaN(resellerVal) || resellerVal < 0)) {
+      setFormError("Harga reseller tidak valid");
+      return;
+    }
+    const normalizedReseller = resellerVal !== null && resellerVal > 0 ? resellerVal : null;
     setFormSaving(true);
     setFormError(null);
     try {
@@ -400,6 +438,7 @@ export default function AdminLayananPage() {
           category: form.category || null,
           buy_price: Number(form.buy_price) || 0,
           sell_price: Number(form.sell_price) || 0,
+          reseller_price: normalizedReseller,
           time_info: form.time_info,
           info: form.info,
           is_active: form.is_active,
@@ -424,6 +463,12 @@ export default function AdminLayananPage() {
     if (!drawerService) return;
     if (!form.service_name.trim()) { setFormError("Nama layanan wajib diisi"); return; }
     if (!form.group_name.trim()) { setFormError("Nama grup wajib diisi"); return; }
+    const resellerVal = form.reseller_price.trim() === "" ? null : Number(form.reseller_price);
+    if (resellerVal !== null && (isNaN(resellerVal) || resellerVal < 0)) {
+      setFormError("Harga reseller tidak valid");
+      return;
+    }
+    const normalizedReseller = resellerVal !== null && resellerVal > 0 ? resellerVal : null;
     setFormSaving(true);
     setFormError(null);
     try {
@@ -436,6 +481,7 @@ export default function AdminLayananPage() {
           category: form.category || null,
           buy_price: Number(form.buy_price) || 0,
           sell_price: Number(form.sell_price) || 0,
+          reseller_price: normalizedReseller,
           time_info: form.time_info,
           info: form.info,
           is_active: form.is_active,
@@ -450,6 +496,7 @@ export default function AdminLayananPage() {
         category: form.category || null,
         buy_price: Number(form.buy_price) || 0,
         sell_price: Number(form.sell_price) || 0,
+        reseller_price: normalizedReseller,
         time_info: form.time_info,
         info: form.info,
         is_active: form.is_active ? 1 : 0,
@@ -621,6 +668,7 @@ export default function AdminLayananPage() {
                 <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Kategori</th>
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Beli</th>
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Jual</th>
+                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Reseller</th>
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Margin</th>
                 <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Status</th>
                 <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3 w-16">Aksi</th>
@@ -629,14 +677,14 @@ export default function AdminLayananPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center">
+                  <td colSpan={10} className="py-12 text-center">
                     <Loader2 size={24} className="animate-spin mx-auto text-muted-foreground mb-2" />
                     <p className="text-sm text-muted-foreground">Memuat layanan...</p>
                   </td>
                 </tr>
               ) : services.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center">
+                  <td colSpan={10} className="py-12 text-center">
                     <CloudDownload size={32} className="mx-auto text-muted-foreground mb-3 opacity-40" />
                     <p className="text-sm text-muted-foreground mb-1">Belum ada layanan di database</p>
                     <p className="text-xs text-muted-foreground">Klik &quot;Sync Layanan&quot; untuk mengimpor layanan dari API seller</p>
@@ -731,17 +779,19 @@ export default function AdminLayananPage() {
                             <button
                               onClick={() => saveSellPrice(service)}
                               disabled={savingId === service.id}
-                              className="p-1 text-emerald-500 hover:bg-emerald-500/10 rounded"
+                              aria-label="Simpan harga jual"
+                              className="p-1 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded"
                             >
                               {savingId === service.id ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
                             </button>
-                            <button onClick={() => setEditingId(null)} className="p-1 text-muted-foreground hover:bg-muted rounded">
+                            <button onClick={() => setEditingId(null)} aria-label="Batal" className="p-1 text-muted-foreground hover:bg-muted rounded">
                               <X size={14} />
                             </button>
                           </div>
                         ) : (
                           <button
                             onClick={() => {
+                              setEditingResellerId(null);
                               setEditingId(service.id);
                               setEditSellPrice(String(service.sell_price));
                             }}
@@ -749,7 +799,53 @@ export default function AdminLayananPage() {
                             title="Klik untuk edit harga jual"
                           >
                             {service.sell_price > 0 ? formatRupiah(service.sell_price) : (
-                              <span className="text-amber-500 text-xs">Belum diset</span>
+                              <span className="text-amber-700 dark:text-amber-400 text-xs">Belum diset</span>
+                            )}
+                          </button>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        {editingResellerId === service.id ? (
+                          <div className="flex items-center gap-1.5 justify-end">
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="Kosong = jual"
+                              value={editResellerPrice}
+                              onChange={(e) => setEditResellerPrice(e.target.value)}
+                              className="w-28 px-2 py-1 text-sm text-right bg-background border border-brand-primary rounded-md focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                              autoFocus
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") saveResellerPrice(service);
+                                if (e.key === "Escape") setEditingResellerId(null);
+                              }}
+                            />
+                            <button
+                              onClick={() => saveResellerPrice(service)}
+                              disabled={savingId === service.id}
+                              aria-label="Simpan harga reseller"
+                              className="p-1 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded"
+                            >
+                              {savingId === service.id ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                            </button>
+                            <button onClick={() => setEditingResellerId(null)} aria-label="Batal" className="p-1 text-muted-foreground hover:bg-muted rounded">
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setEditingId(null);
+                              setEditingResellerId(service.id);
+                              setEditResellerPrice(service.reseller_price != null && service.reseller_price > 0 ? String(service.reseller_price) : "");
+                            }}
+                            className="text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                            title="Klik untuk edit harga reseller"
+                          >
+                            {service.reseller_price != null && service.reseller_price > 0 ? (
+                              formatRupiah(service.reseller_price)
+                            ) : (
+                              <span className="text-muted-foreground text-xs font-normal">Ikut harga jual</span>
                             )}
                           </button>
                         )}

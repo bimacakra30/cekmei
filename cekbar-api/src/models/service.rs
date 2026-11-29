@@ -15,6 +15,7 @@ pub struct Service {
     pub api_type: Option<String>,
     pub buy_price: Decimal,
     pub sell_price: Decimal,
+    pub reseller_price: Option<Decimal>,
     pub time_info: String,
     pub info: Option<String>,
     pub min_qty: i32,

@@ -27,6 +27,7 @@ struct CreateOrderRequest {
     service_id: String,
     service_name: String,
     imei_list: Vec<String>,
+    payment_method: Option<String>,
 }
 
 async fn create(
@@ -64,7 +65,7 @@ async fn create(
 
     // Fetch service
     let service: Option<ServiceRow> = sqlx::query_as(
-        "SELECT service_id, service_name, CAST(sell_price AS CHAR) as sell_price, CAST(buy_price AS CHAR) as buy_price, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
+        "SELECT service_id, service_name, category, CAST(sell_price AS CHAR) as sell_price, CAST(reseller_price AS CHAR) as reseller_price, CAST(buy_price AS CHAR) as buy_price, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
     )
     .bind(&body.service_id)
     .fetch_optional(&state.db)
@@ -85,9 +86,28 @@ async fn create(
     }
 
     let sell_price: f64 = service.sell_price.parse().unwrap_or(0.0);
+    let reseller_price: Option<f64> = service.reseller_price
+        .as_deref()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|&v| v > 0.0);
     let buy_price: f64 = service.buy_price.parse().unwrap_or(0.0);
 
-    if sell_price <= 0.0 {
+    // Cross-check caller role from DB for accurate tier pricing
+    let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ? LIMIT 1")
+        .bind(user.id)
+        .fetch_optional(&state.db)
+        .await?;
+    let effective_role = db_role
+        .map(|(r,)| r)
+        .unwrap_or_else(|| format!("{:?}", user.role).to_lowercase());
+
+    let unit_price = if effective_role == "reseller" {
+        reseller_price.unwrap_or(sell_price)
+    } else {
+        sell_price
+    };
+
+    if unit_price <= 0.0 {
         return Err(AppError::BadRequest("Harga layanan belum diatur oleh admin".into()));
     }
 
@@ -115,71 +135,127 @@ async fn create(
 
     let order_id = crate::utils::id_generator::generate_order_id();
     let imei_json = serde_json::to_string(&unique_imeis).unwrap_or_default();
+    let total_price = imei_count * unit_price;
+    let pay_method = body
+        .payment_method
+        .as_deref()
+        .unwrap_or("QRIS")
+        .trim()
+        .to_uppercase();
 
-    // Reseller: direct order (no payment)
-    if user.role == crate::models::user::UserRole::Reseller {
-        let total_buy = imei_count * buy_price;
+    if pay_method != "QRIS" && pay_method != "BALANCE" {
+        return Err(AppError::BadRequest("Metode pembayaran tidak valid (gunakan BALANCE atau QRIS)".into()));
+    }
+
+    // ── Payment via Wallet Balance (Atomic deduction + instant processing + auto-refund) ──
+    if pay_method == "BALANCE" {
+        let amount_idr = total_price.round() as i64;
+        let svc_cat = crate::services::wallet_service::map_service_category(
+            service.category.as_deref(),
+            service.api_type.as_deref(),
+        );
+        let desc: String = format!("{} · IMEI {}", order_id, unique_imeis.join(", "))
+            .chars()
+            .take(255)
+            .collect();
+        let title: String = service.service_name.chars().take(150).collect();
+
+        let mut tx = state.db.begin().await?;
+
+        crate::services::wallet_service::debit_for_order_in_tx(
+            &mut tx,
+            user.id,
+            amount_idr,
+            &order_id,
+            svc_cat,
+            &title,
+            &desc,
+        )
+        .await?;
 
         sqlx::query(
-            "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, status, is_direct_order, unit_price) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', true, ?)"
+            "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, is_direct_order, unit_price) VALUES (?, ?, ?, ?, ?, ?, 'BALANCE', 'PENDING', true, ?)"
         )
         .bind(&order_id)
         .bind(user.id)
         .bind(&service.service_id)
         .bind(&service.service_name)
         .bind(&imei_json)
-        .bind(total_buy)
-        .bind(buy_price)
-        .execute(&state.db)
+        .bind(total_price)
+        .bind(unit_price)
+        .execute(&mut *tx)
         .await?;
 
-        // Process order
-        match crate::services::order_processor::process_order_after_payment(&state, &order_id).await {
-            Ok(_) => {
-                let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-                    "SELECT status, CAST(results AS CHAR), ceir_order_id FROM orders WHERE order_id = ?"
-                )
+        tx.commit().await?;
+
+        let mut refunded = false;
+        let mut process_err: Option<String> = None;
+
+        if let Err(e) = crate::services::order_processor::process_order_after_payment(&state, &order_id).await {
+            let msg = e.to_string();
+            tracing::error!("Balance order {} processing failed: {}", order_id, msg);
+            let note: String = format!("Gagal proses otomatis: {}", msg).chars().take(255).collect();
+            let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+                .bind(&note)
                 .bind(&order_id)
-                .fetch_optional(&state.db)
-                .await?;
+                .execute(&state.db)
+                .await;
+            process_err = Some(msg);
+        }
 
-                let (status, results, ceir_order_id) = row.unwrap_or(("PENDING".into(), None, None));
-                let results_val: serde_json::Value = results
-                    .and_then(|r| serde_json::from_str(&r).ok())
-                    .unwrap_or(serde_json::Value::Null);
+        let row: Option<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT status, CAST(results AS CHAR), ceir_order_id, status_note FROM orders WHERE order_id = ?"
+        )
+        .bind(&order_id)
+        .fetch_optional(&state.db)
+        .await?;
 
-                return Ok(Json(json!({
-                    "orderId": order_id,
-                    "status": status,
-                    "results": results_val,
-                    "ceirOrderId": ceir_order_id,
-                    "totalPrice": total_buy,
-                    "serviceName": service.service_name,
-                    "isDirectOrder": true
-                })));
-            }
-            Err(e) => {
-                return Ok(Json(json!({
-                    "orderId": order_id,
-                    "status": "FAILED",
-                    "error": e.to_string(),
-                    "totalPrice": total_buy,
-                    "serviceName": service.service_name,
-                    "isDirectOrder": true
-                })));
+        let (status, results, ceir_order_id, status_note) =
+            row.unwrap_or(("PENDING".into(), None, None, None));
+
+        if status == "FAILED" {
+            let reason = status_note.as_deref().or(process_err.as_deref());
+            if let Ok(did_refund) =
+                crate::services::wallet_service::refund_order_if_needed(&state, &order_id, reason).await
+            {
+                refunded = did_refund;
             }
         }
+
+        let (balance_after,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = ?")
+            .bind(user.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or((0,));
+
+        let results_val: serde_json::Value = results
+            .and_then(|r| serde_json::from_str(&r).ok())
+            .unwrap_or(serde_json::Value::Null);
+
+        return Ok(Json(json!({
+            "orderId": order_id,
+            "status": status,
+            "statusNote": status_note,
+            "results": results_val,
+            "ceirOrderId": ceir_order_id,
+            "totalPrice": total_price,
+            "serviceName": service.service_name,
+            "paymentMethod": "BALANCE",
+            "isDirectOrder": true,
+            "balance": balance_after,
+            "refunded": refunded,
+            "error": process_err,
+        })));
     }
 
-    // Regular user: create order + payment + QRIS
-    let total_price = imei_count * sell_price;
+    // ── Payment via QRIS ───────────────────────────────────────────────
     let payment_id = crate::utils::id_generator::generate_payment_id();
     let expires_at = Utc::now().naive_utc() + chrono::Duration::seconds(600);
 
     let mut tx = state.db.begin().await?;
 
     sqlx::query(
-        "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, status, unit_price) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', ?)"
+        "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, unit_price) VALUES (?, ?, ?, ?, ?, ?, 'QRIS', 'PENDING_PAYMENT', ?)"
     )
     .bind(&order_id)
     .bind(user.id)
@@ -187,7 +263,7 @@ async fn create(
     .bind(&service.service_name)
     .bind(&imei_json)
     .bind(total_price)
-    .bind(sell_price)
+    .bind(unit_price)
     .execute(&mut *tx)
     .await?;
 
@@ -474,6 +550,15 @@ async fn refresh_status(
                 .bind(&order_id)
                 .execute(&state.db)
                 .await?;
+
+                if new_status == "FAILED" {
+                    let _ = crate::services::wallet_service::refund_order_if_needed(
+                        &state,
+                        &order_id,
+                        Some(status_note),
+                    )
+                    .await;
+                }
             }
 
             return Ok(Json(json!({
@@ -539,7 +624,9 @@ async fn refresh_status(
 struct ServiceRow {
     service_id: String,
     service_name: String,
+    category: Option<String>,
     sell_price: String,
+    reseller_price: Option<String>,
     buy_price: String,
     is_active: bool,
     api_provider: String,

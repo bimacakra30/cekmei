@@ -29,12 +29,18 @@ const ServiceCategoryPage = lazy(() => import("@/pages/main/ServiceCategoryPage"
 const HistoryCeirPage = lazy(() => import("@/pages/main/HistoryCeirPage"));
 const HistoryGsmPage = lazy(() => import("@/pages/main/HistoryGsmPage"));
 const AddRoamerPage = lazy(() => import("@/pages/main/AddRoamerPage"));
+const TopUpPage = lazy(() => import("@/pages/main/TopUpPage"));
+const TopUpPaymentPage = lazy(() => import("@/pages/main/TopUpPaymentPage"));
+const TopUpHistoryPage = lazy(() => import("@/pages/main/TopUpHistoryPage"));
+const TopUpInvoicePage = lazy(() => import("@/pages/main/TopUpInvoicePage"));
+const WalletHistoryPage = lazy(() => import("@/pages/main/WalletHistoryPage"));
 
 const AdminDashboardPage = lazy(() => import("@/pages/admin/AdminDashboardPage"));
 const AdminServicesPage = lazy(() => import("@/pages/admin/AdminServicesPage"));
 const AdminOrdersPage = lazy(() => import("@/pages/admin/AdminOrdersPage"));
 const AdminManualOrderPage = lazy(() => import("@/pages/admin/AdminManualOrderPage"));
 const AdminTransactionsPage = lazy(() => import("@/pages/admin/AdminTransactionsPage"));
+const AdminWalletPage = lazy(() => import("@/pages/admin/AdminWalletPage"));
 const AdminUsersPage = lazy(() => import("@/pages/admin/AdminUsersPage"));
 const AdminSettingsPage = lazy(() => import("@/pages/admin/AdminSettingsPage"));
 
@@ -79,6 +85,11 @@ export default function App() {
           <Route path="/riwayat/pesanan-ceir" element={<HistoryCeirPage />} />
           <Route path="/riwayat/pesanan-gsm" element={<HistoryGsmPage />} />
           <Route path="/riwayat/add-roamer" element={<AddRoamerPage />} />
+          <Route path="/saldo/topup" element={<TopUpPage />} />
+          <Route path="/saldo/bayar/:topupId" element={<TopUpPaymentPage />} />
+          <Route path="/saldo/invoice/:topupId" element={<TopUpInvoicePage />} />
+          <Route path="/riwayat/topup" element={<TopUpHistoryPage />} />
+          <Route path="/riwayat/saldo" element={<WalletHistoryPage />} />
         </Route>
 
         <Route path="/admin" element={<AdminLayout />}>
@@ -87,6 +98,7 @@ export default function App() {
           <Route path="pesanan" element={<AdminOrdersPage />} />
           <Route path="pesanan-manual" element={<AdminManualOrderPage />} />
           <Route path="transaksi" element={<AdminTransactionsPage />} />
+          <Route path="saldo" element={<AdminWalletPage />} />
           <Route path="users" element={<AdminUsersPage />} />
           <Route path="pengaturan" element={<AdminSettingsPage />} />
         </Route>

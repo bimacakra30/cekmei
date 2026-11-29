@@ -251,53 +251,33 @@ async fn me(
         None => return Ok(Json(json!({ "user": null }))),
     };
 
-    // Cross-check DB for role/status
-    let db_user: Option<(String, String)> = sqlx::query_as(
-        "SELECT role, status FROM users WHERE id = ?"
+    // Cross-check DB for role/status/balance
+    let db_user: Option<(String, String, i64)> = sqlx::query_as(
+        "SELECT role, status, balance FROM users WHERE id = ?"
     )
     .bind(user.id)
     .fetch_optional(&state.db)
     .await?;
 
-    let role = if let Some((db_role, db_status)) = &db_user {
+    let (role, balance) = if let Some((db_role, db_status, db_balance)) = db_user {
         if db_status != "active" {
             return Ok(Json(json!({ "user": null })));
         }
-        db_role.clone()
+        (db_role, db_balance)
     } else {
-        format!("{:?}", user.role).to_lowercase()
+        (format!("{:?}", user.role).to_lowercase(), 0)
     };
 
-    let mut result = json!({
+    Ok(Json(json!({
         "user": {
             "id": user.id,
             "nama": user.nama,
             "username": user.username,
             "email": user.email,
             "role": role,
+            "balance": balance,
         }
-    });
-
-    if role == "reseller" {
-        let active_users: (i64,) = sqlx::query_as(
-            "SELECT COUNT(*) FROM users WHERE status = 'active' AND role = 'user'"
-        )
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or((0,));
-
-        let ceir_balance = match state.ceirid.get_balance().await {
-            Ok(b) => crate::services::ceirid_client::extract_credit(&b),
-            Err(_) => None,
-        };
-
-        result["resellerInfo"] = json!({
-            "activeUsers": active_users.0,
-            "ceirBalance": ceir_balance
-        });
-    }
-
-    Ok(Json(result))
+    })))
 }
 
 // ── Verify Email ───────────────────────────────────────────────────────

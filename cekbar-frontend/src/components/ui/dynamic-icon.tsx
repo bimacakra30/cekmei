@@ -1,5 +1,5 @@
 import {
-  Circle, Clock, Cloud, FileText, Globe, History,
+  ArrowLeftRight, Circle, Clock, Cloud, CreditCard, FileText, Globe, History,
   Laptop, LayoutDashboard, Package, Receipt, Search,
   Settings, Shield, ShoppingCart, Smartphone,
   TabletSmartphone, Users, Wallet, XCircle, Zap,
@@ -8,7 +8,7 @@ import type { LucideProps } from "lucide-react";
 import type { ComponentType } from "react";
 
 const ICON_MAP: Record<string, ComponentType<LucideProps>> = {
-  Circle, Clock, Cloud, FileText, Globe, History,
+  ArrowLeftRight, Circle, Clock, Cloud, CreditCard, FileText, Globe, History,
   Laptop, LayoutDashboard, Package, Receipt, Search,
   Settings, Shield, ShoppingCart, Smartphone,
   TabletSmartphone, Users, Wallet, XCircle, Zap,

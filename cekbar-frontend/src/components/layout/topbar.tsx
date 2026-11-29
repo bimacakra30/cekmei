@@ -21,7 +21,7 @@ export function Topbar({ onMenuClick, showMenuOnDesktop }: TopbarProps) {
   }, []);
 
   return (
-    <header className="sticky top-0 z-20 flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 h-16 bg-background/95 backdrop-blur-md border-b border-border">
+    <header className="sticky top-0 z-20 flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 h-16 bg-background/95 backdrop-blur-md border-b border-border print:hidden">
 
       <div className="flex items-center gap-3 min-w-0">
         <button

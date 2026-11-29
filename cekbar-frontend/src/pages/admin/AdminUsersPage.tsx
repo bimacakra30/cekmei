@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatRupiah } from "@/lib/utils";
 import {
   Search,
   Plus,
@@ -15,6 +15,10 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Wallet,
+  PlusCircle,
+  MinusCircle,
+  CheckCircle2,
 } from "lucide-react";
 
 type UserRole = "superadmin" | "admin" | "reseller" | "user";
@@ -24,6 +28,7 @@ type AppUser = {
   username: string;
   email: string;
   role: UserRole;
+  balance: number;
   status: "active" | "inactive";
   last_login_at: string | null;
   created_at: string;
@@ -47,8 +52,16 @@ export default function AdminUsersPage() {
   const [actionMenuId, setActionMenuId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<number | null>(null);
   const [callerRole, setCallerRole] = useState<UserRole>("admin");
+
+  const [balanceUser, setBalanceUser] = useState<AppUser | null>(null);
+  const [balanceAction, setBalanceAction] = useState<"CREDIT" | "DEBIT">("CREDIT");
+  const [balanceAmount, setBalanceAmount] = useState("");
+  const [balanceNote, setBalanceNote] = useState("");
+  const [balanceSaving, setBalanceSaving] = useState(false);
+  const [balanceError, setBalanceError] = useState<string | null>(null);
 
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -138,6 +151,73 @@ export default function AdminUsersPage() {
     setError(null);
     setShowModal(true);
     setActionMenuId(null);
+  }
+
+  function openBalanceModal(user: AppUser) {
+    setBalanceUser(user);
+    setBalanceAction("CREDIT");
+    setBalanceAmount("");
+    setBalanceNote("");
+    setBalanceError(null);
+    setActionMenuId(null);
+  }
+
+  async function handleBalanceSubmit() {
+    if (!balanceUser) return;
+    const numericAmount = parseInt(balanceAmount.replace(/\D/g, ""), 10) || 0;
+    if (numericAmount <= 0) {
+      setBalanceError("Nominal harus lebih dari Rp 0");
+      return;
+    }
+    if (balanceAction === "DEBIT" && numericAmount > balanceUser.balance) {
+      setBalanceError("Nominal pengurangan melebihi saldo user saat ini");
+      return;
+    }
+    if (!balanceNote.trim()) {
+      setBalanceError("Catatan / alasan penyesuaian wajib diisi");
+      return;
+    }
+
+    setBalanceSaving(true);
+    setBalanceError(null);
+
+    try {
+      const res = await fetch(`/api/admin/users/${balanceUser.id}/balance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: balanceAction,
+          amount: numericAmount,
+          note: balanceNote.trim(),
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setBalanceError(data.error || "Gagal memperbarui saldo pengguna");
+        return;
+      }
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === balanceUser.id ? { ...u, balance: data.balanceAfter } : u
+        )
+      );
+
+      const actionLabel =
+        balanceAction === "CREDIT"
+          ? `Top Up Manual +${formatRupiah(numericAmount)}`
+          : `Pengurangan Saldo -${formatRupiah(numericAmount)}`;
+      const invoiceSuffix = data.invoiceNumber ? ` (${data.invoiceNumber})` : "";
+      setFeedback(
+        `${actionLabel} untuk @${balanceUser.username} berhasil. Saldo baru: ${formatRupiah(data.balanceAfter)}${invoiceSuffix}`
+      );
+      setBalanceUser(null);
+    } catch {
+      setBalanceError("Gagal terhubung ke server");
+    } finally {
+      setBalanceSaving(false);
+    }
   }
 
   async function handleSubmit() {
@@ -236,17 +316,44 @@ export default function AdminUsersPage() {
     }
   }
 
+  const parsedBalanceAmount = parseInt(balanceAmount.replace(/\D/g, ""), 10) || 0;
+  const previewBalanceAfter = balanceUser
+    ? balanceAction === "CREDIT"
+      ? (balanceUser.balance ?? 0) + parsedBalanceAmount
+      : (balanceUser.balance ?? 0) - parsedBalanceAmount
+    : 0;
+  const isDebitExceeding =
+    balanceUser !== null &&
+    balanceAction === "DEBIT" &&
+    parsedBalanceAmount > (balanceUser.balance ?? 0);
+
   return (
-    <div className="space-y-5 animate-fade-in">
-      <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-amber-500/5 border border-amber-500/20">
-        <ShieldCheck size={18} className="text-amber-500 shrink-0 mt-0.5" />
+    <div className="space-y-5">
+      <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-blue-500/5 border border-blue-500/20">
+        <ShieldCheck size={18} className="text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
         <div>
-          <p className="text-sm font-medium text-foreground">Halaman Superadmin</p>
+          <p className="text-sm font-medium text-foreground">Manajemen Pengguna & Saldo</p>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Hanya superadmin yang dapat mengakses halaman ini. Kelola pengguna, ubah role, dan atur status akun.
+            Admin dan Superadmin dapat melakukan top up manual atau penyesuaian saldo pengguna. Perubahan role dan penghapusan akun khusus Superadmin.
           </p>
         </div>
       </div>
+
+      {feedback && (
+        <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-sm text-emerald-800 dark:text-emerald-300">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 size={16} className="shrink-0" />
+            <span className="truncate">{feedback}</span>
+          </div>
+          <button
+            onClick={() => setFeedback(null)}
+            aria-label="Tutup notifikasi"
+            className="p-1 rounded hover:bg-emerald-500/15 transition-colors shrink-0"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-1">
@@ -294,6 +401,7 @@ export default function AdminUsersPage() {
               <tr className="border-b border-border bg-muted/30">
                 <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Pengguna</th>
                 <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Role</th>
+                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Saldo</th>
                 <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Status</th>
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Terdaftar</th>
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Login Terakhir</th>
@@ -303,14 +411,14 @@ export default function AdminUsersPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center">
+                  <td colSpan={7} className="py-12 text-center">
                     <Loader2 size={24} className="animate-spin mx-auto text-muted-foreground mb-2" />
                     <p className="text-sm text-muted-foreground">Memuat pengguna...</p>
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center">
+                  <td colSpan={7} className="py-12 text-center">
                     <User size={32} className="mx-auto text-muted-foreground mb-3 opacity-40" />
                     <p className="text-sm text-muted-foreground">Tidak ada pengguna ditemukan</p>
                   </td>
@@ -341,6 +449,17 @@ export default function AdminUsersPage() {
                           {role.label}
                         </span>
                       </td>
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openBalanceModal(user)}
+                          title="Kelola saldo pengguna"
+                          className="inline-flex items-center gap-1.5 text-sm font-semibold tabular-nums text-foreground hover:text-brand-primary transition-colors group"
+                        >
+                          <span>{formatRupiah(user.balance ?? 0)}</span>
+                          <Wallet size={13} className="text-muted-foreground group-hover:text-brand-primary transition-colors" />
+                        </button>
+                      </td>
                       <td className="px-5 py-3.5 text-center">
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                           user.status === "active"
@@ -365,12 +484,19 @@ export default function AdminUsersPage() {
                         <div className="relative inline-block" data-action-menu>
                           <button
                             onClick={() => setActionMenuId(actionMenuId === user.id ? null : user.id)}
+                            aria-label={`Aksi untuk ${user.username}`}
                             className="p-1.5 rounded-lg hover:bg-muted transition-colors"
                           >
                             <MoreVertical size={15} className="text-muted-foreground" />
                           </button>
                           {actionMenuId === user.id && (
                             <div className="absolute right-0 top-full mt-1 w-44 bg-card border border-border rounded-lg shadow-lg py-1 z-10 animate-fade-in">
+                              <button
+                                onClick={() => openBalanceModal(user)}
+                                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-400 font-medium hover:bg-muted transition-colors"
+                              >
+                                <Wallet size={14} /> Kelola Saldo
+                              </button>
                           {(isSuperadmin || user.role !== "superadmin") && (
                             <button
                               onClick={() => openEdit(user)}
@@ -600,6 +726,209 @@ export default function AdminUsersPage() {
               >
                 {saving && <Loader2 size={14} className="animate-spin" />}
                 {editingUser ? "Simpan Perubahan" : "Tambah Pengguna"}
+              </button>
+            </div>
+          </div>
+        </div>
+      , document.body)}
+
+      {balanceUser && typeof document !== "undefined" && createPortal(
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-lg animate-fade-in">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center">
+                  <Wallet size={16} className="text-emerald-700 dark:text-emerald-400" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-foreground">Kelola Saldo Pengguna</h3>
+                  <p className="text-xs text-muted-foreground">
+                    @{balanceUser.username} · {balanceUser.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setBalanceUser(null)}
+                aria-label="Tutup modal kelola saldo"
+                className="p-1.5 rounded-lg hover:bg-muted transition-colors"
+              >
+                <X size={18} className="text-muted-foreground" />
+              </button>
+            </div>
+
+            <div className="px-6 py-5 space-y-4">
+              {balanceError && (
+                <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/20 text-sm text-red-700 dark:text-red-400">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  <span>{balanceError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between px-4 py-3 rounded-xl bg-muted/50 border border-border">
+                <span className="text-xs font-medium text-muted-foreground">Saldo Saat Ini</span>
+                <span className="text-base font-bold tabular-nums text-foreground">
+                  {formatRupiah(balanceUser.balance ?? 0)}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Jenis Penyesuaian</label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBalanceAction("CREDIT");
+                      setBalanceError(null);
+                    }}
+                    className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold border transition-all ${
+                      balanceAction === "CREDIT"
+                        ? "bg-emerald-500/10 border-emerald-500 text-emerald-800 dark:text-emerald-300"
+                        : "bg-background border-border text-muted-foreground hover:bg-muted/50"
+                    }`}
+                  >
+                    <PlusCircle size={15} />
+                    Top Up (+ Kredit)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBalanceAction("DEBIT");
+                      setBalanceError(null);
+                    }}
+                    className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold border transition-all ${
+                      balanceAction === "DEBIT"
+                        ? "bg-red-500/10 border-red-500 text-red-700 dark:text-red-400"
+                        : "bg-background border-border text-muted-foreground hover:bg-muted/50"
+                    }`}
+                  >
+                    <MinusCircle size={15} />
+                    Kurangi (- Debit)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Nominal (Rp)</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-muted-foreground">
+                    Rp
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={parsedBalanceAmount > 0 ? parsedBalanceAmount.toLocaleString("id-ID") : ""}
+                    onChange={(e) => {
+                      setBalanceAmount(e.target.value.replace(/\D/g, ""));
+                      setBalanceError(null);
+                    }}
+                    className="w-full pl-10 pr-3 py-2.5 text-sm font-semibold tabular-nums bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary transition-colors"
+                    placeholder="50.000"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {[10000, 25000, 50000, 100000, 500000].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setBalanceAmount(String(preset));
+                        setBalanceError(null);
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-muted hover:bg-muted/80 text-foreground border border-border transition-colors"
+                    >
+                      {formatRupiah(preset)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                  Catatan / Alasan <span className="text-red-600 dark:text-red-400">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  value={balanceNote}
+                  onChange={(e) => {
+                    setBalanceNote(e.target.value);
+                    setBalanceError(null);
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary transition-colors resize-none"
+                  placeholder={
+                    balanceAction === "CREDIT"
+                      ? "Contoh: Transfer BCA a.n. Budi (Top Up Manual)"
+                      : "Contoh: Koreksi kelebihan transfer / penyesuaian saldo"
+                  }
+                />
+              </div>
+
+              {parsedBalanceAmount > 0 && (
+                <div className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Saldo Sebelum</span>
+                    <span className="font-medium tabular-nums text-foreground">
+                      {formatRupiah(balanceUser.balance ?? 0)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Perubahan</span>
+                    <span
+                      className={`font-semibold tabular-nums ${
+                        balanceAction === "CREDIT"
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : "text-red-700 dark:text-red-400"
+                      }`}
+                    >
+                      {balanceAction === "CREDIT" ? "+" : "-"}
+                      {formatRupiah(parsedBalanceAmount)}
+                    </span>
+                  </div>
+                  <div className="h-px bg-border my-1" />
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="font-medium text-foreground">Saldo Sesudah</span>
+                    <span
+                      className={`font-bold tabular-nums ${
+                        isDebitExceeding
+                          ? "text-red-700 dark:text-red-400"
+                          : "text-foreground"
+                      }`}
+                    >
+                      {formatRupiah(previewBalanceAfter)}
+                    </span>
+                  </div>
+                  {isDebitExceeding && (
+                    <p className="text-[11px] text-red-700 dark:text-red-400 pt-1">
+                      Saldo user tidak mencukupi untuk pengurangan ini.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-border">
+              <button
+                onClick={() => setBalanceUser(null)}
+                disabled={balanceSaving}
+                className="px-4 py-2 text-sm text-muted-foreground hover:text-foreground border border-border rounded-lg hover:bg-muted transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                onClick={handleBalanceSubmit}
+                disabled={
+                  balanceSaving ||
+                  parsedBalanceAmount <= 0 ||
+                  !balanceNote.trim() ||
+                  isDebitExceeding
+                }
+                className={`flex items-center gap-2 px-4 py-2 text-sm font-medium text-white rounded-lg transition-opacity disabled:opacity-50 ${
+                  balanceAction === "CREDIT"
+                    ? "bg-emerald-600 hover:bg-emerald-700"
+                    : "bg-red-600 hover:bg-red-700"
+                }`}
+              >
+                {balanceSaving && <Loader2 size={14} className="animate-spin" />}
+                {balanceAction === "CREDIT" ? "Simpan Top Up Manual" : "Kurangi Saldo"}
               </button>
             </div>
           </div>

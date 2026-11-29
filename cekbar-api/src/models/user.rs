@@ -34,6 +34,7 @@ pub struct User {
     #[serde(skip_serializing)]
     pub password: String,
     pub role: UserRole,
+    pub balance: i64,
     pub status: UserStatus,
     pub email_verified: bool,
     pub last_login_at: Option<NaiveDateTime>,

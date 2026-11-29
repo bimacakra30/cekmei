@@ -56,6 +56,17 @@ async fn expire_payments(state: &Arc<AppState>) -> Result<(), sqlx::Error> {
         );
     }
 
+    let topup_result = sqlx::query(
+        "UPDATE topups SET status = 'KADALUARSA' \
+         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < UTC_TIMESTAMP()"
+    )
+    .execute(&state.db)
+    .await?;
+
+    if topup_result.rows_affected() > 0 {
+        tracing::info!("Cron: expired {} topups", topup_result.rows_affected());
+    }
+
     Ok(())
 }
 
@@ -81,13 +92,19 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
                 Ok(_) => tracing::info!("Re-processed order {} OK", order_id),
                 Err(e) => {
                     tracing::error!("Re-process order {} failed: {}", order_id, e);
-                    let msg = format!("Retry gagal: {}", e);
+                    let msg: String = format!("Retry gagal: {}", e).chars().take(255).collect();
                     let _ = sqlx::query(
                         "UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
                     )
-                    .bind(&msg[..msg.len().min(255)])
+                    .bind(&msg)
                     .bind(order_id)
                     .execute(&state.db)
+                    .await;
+                    let _ = crate::services::wallet_service::refund_order_if_needed(
+                        state,
+                        order_id,
+                        Some(&msg),
+                    )
                     .await;
                 }
             }
@@ -139,6 +156,14 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
                 .bind(order_id)
                 .execute(&state.db)
                 .await;
+                if new_status == "FAILED" {
+                    let _ = crate::services::wallet_service::refund_order_if_needed(
+                        state,
+                        order_id,
+                        Some(status_note),
+                    )
+                    .await;
+                }
                 tracing::info!("Cron: synced Roamer order {} ({}) -> {}", order_id, ceir_id, new_status);
             }
         }

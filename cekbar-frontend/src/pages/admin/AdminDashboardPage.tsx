@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { formatRupiah, formatDate } from "@/lib/utils";
 import {
   Loader2, RefreshCw, TrendingUp, Wallet,
@@ -22,6 +23,8 @@ type Stats = {
   ordersToday: number;
   pendingOrders: number;
   ceirBalance: number | null;
+  totalUserBalance?: number;
+  totalTopup?: number;
 };
 
 type DailyRevenue = { day: string; revenue: number; count: number };
@@ -332,6 +335,44 @@ export default function AdminDashboardPage() {
               value={stats.pendingOrders.toString()}
               icon={Clock} iconBg="bg-amber-500/10" iconColor="#f59e0b"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Link
+              to="/admin/saldo"
+              className="bg-card rounded-xl border border-border p-4 hover:border-brand-primary/40 transition-colors flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center shrink-0">
+                  <Wallet size={18} className="text-blue-600 dark:text-blue-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">Total Saldo User (Mengendap)</p>
+                  <p className="text-lg font-bold text-foreground tabular-nums truncate">
+                    {formatRupiah(stats.totalUserBalance ?? 0)}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-medium text-brand-primary shrink-0">Detail →</span>
+            </Link>
+
+            <Link
+              to="/admin/saldo"
+              className="bg-card rounded-xl border border-border p-4 hover:border-brand-primary/40 transition-colors flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-lg bg-emerald-500/10 flex items-center justify-center shrink-0">
+                  <CreditCard size={18} className="text-emerald-700 dark:text-emerald-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">Top Up Lunas · {rangeLabel}</p>
+                  <p className="text-lg font-bold text-foreground tabular-nums truncate">
+                    {formatRupiah(stats.totalTopup ?? 0)}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-medium text-brand-primary shrink-0">Monitoring →</span>
+            </Link>
           </div>
 
           <LazyChartsSection

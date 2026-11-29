@@ -9,6 +9,7 @@ type ServiceForm = {
   category: string;
   buy_price: string;
   sell_price: string;
+  reseller_price: string;
   time_info: string;
   info: string;
   is_active: boolean;
@@ -166,7 +167,7 @@ export function ServiceFormDrawer({
 
           <div className="border-t border-border" />
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Harga Beli (Rp)</label>
               <input
@@ -189,16 +190,45 @@ export function ServiceFormDrawer({
                 className="w-full px-3 py-2.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary transition-colors"
               />
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Harga Reseller</label>
+              <input
+                type="number"
+                min="0"
+                value={form.reseller_price}
+                onChange={e => setField("reseller_price", e.target.value)}
+                placeholder="Ikut harga jual"
+                className="w-full px-3 py-2.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary transition-colors"
+              />
+            </div>
           </div>
+          <p className="text-[11px] text-muted-foreground -mt-3">
+            Kosongkan Harga Reseller agar reseller otomatis menggunakan Harga Jual.
+          </p>
           {Number(form.buy_price) > 0 && Number(form.sell_price) > 0 && (
-            <div className={`text-xs font-medium px-3 py-2 rounded-lg ${
-              Number(form.sell_price) >= Number(form.buy_price)
-                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                : "bg-red-500/10 text-red-500"
-            }`}>
-              Margin: {Number(form.sell_price) >= Number(form.buy_price) ? "+" : ""}
-              {formatRupiah(Number(form.sell_price) - Number(form.buy_price))}
-              {" "}({Number(form.buy_price) > 0 ? (((Number(form.sell_price) - Number(form.buy_price)) / Number(form.buy_price)) * 100).toFixed(0) : 0}%)
+            <div className="space-y-1.5">
+              <div className={`text-xs font-medium px-3 py-2 rounded-lg ${
+                Number(form.sell_price) >= Number(form.buy_price)
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                  : "bg-red-500/10 text-red-700 dark:text-red-400"
+              }`}>
+                Margin User: {Number(form.sell_price) >= Number(form.buy_price) ? "+" : ""}
+                {formatRupiah(Number(form.sell_price) - Number(form.buy_price))}
+                {" "}({(((Number(form.sell_price) - Number(form.buy_price)) / Number(form.buy_price)) * 100).toFixed(0)}%)
+              </div>
+              {Number(form.reseller_price) > 0 && (
+                <div className={`text-xs font-medium px-3 py-2 rounded-lg ${
+                  Number(form.reseller_price) >= Number(form.buy_price) && Number(form.reseller_price) <= Number(form.sell_price)
+                    ? "bg-blue-500/10 text-blue-700 dark:text-blue-400"
+                    : "bg-amber-500/10 text-amber-800 dark:text-amber-400"
+                }`}>
+                  Margin Reseller: {Number(form.reseller_price) >= Number(form.buy_price) ? "+" : ""}
+                  {formatRupiah(Number(form.reseller_price) - Number(form.buy_price))}
+                  {" "}({(((Number(form.reseller_price) - Number(form.buy_price)) / Number(form.buy_price)) * 100).toFixed(0)}%)
+                  {Number(form.reseller_price) < Number(form.buy_price) && " — Peringatan: di bawah harga beli!"}
+                  {Number(form.reseller_price) > Number(form.sell_price) && " — Peringatan: lebih tinggi dari harga jual!"}
+                </div>
+              )}
             </div>
           )}
 

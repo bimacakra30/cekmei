@@ -14,7 +14,7 @@ export function DashboardContent() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(() => !isSessionFlagActive("dashboard_info_modal_shown"));
-  const { user, resellerInfo } = useAuth();
+  const { user } = useAuth();
 
   const stats = useMemo(() => computeOrderStats(orders), [orders]);
 
@@ -141,24 +141,37 @@ export function DashboardContent() {
         </div>
       </section>
 
-      {user?.role === "reseller" && resellerInfo && (
+      {user && (
         <section>
-          <h3 className="text-sm font-semibold text-foreground mb-3">Info Reseller</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <StatCard
-              icon="Wallet"
-              iconColor="#10B981"
-              iconBg="#10B98112"
-              value={resellerInfo.ceirBalance !== null ? `Rp ${resellerInfo.ceirBalance.toLocaleString("id-ID")}` : "—"}
-              label="Saldo CEIR"
-            />
-            <StatCard
-              icon="Users"
-              iconColor="#6366F1"
-              iconBg="#6366F112"
-              value={resellerInfo.activeUsers}
-              label="User Aktif"
-            />
+          <div className="flex items-center justify-between mb-3 gap-2">
+            <h3 className="text-sm font-semibold text-foreground">Saldo Akun</h3>
+            {user.role === "reseller" && (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20">
+                Reseller · Harga Khusus Aktif
+              </span>
+            )}
+          </div>
+          <div className="bg-card rounded-xl border border-border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-muted-foreground mb-1">Saldo Anda Saat Ini</p>
+              <p className="text-2xl font-bold text-foreground tracking-tight tabular-nums">
+                Rp {user.balance.toLocaleString("id-ID")}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                to="/saldo/topup"
+                className="inline-flex items-center justify-center px-4 py-2 rounded-xl gradient-brand text-white text-xs font-semibold hover:opacity-95 transition-opacity"
+              >
+                + Top Up Saldo
+              </Link>
+              <Link
+                to="/riwayat/saldo"
+                className="inline-flex items-center justify-center px-4 py-2 rounded-xl border border-border text-xs font-semibold text-foreground hover:bg-muted transition-colors"
+              >
+                Riwayat Saldo
+              </Link>
+            </div>
           </div>
         </section>
       )}

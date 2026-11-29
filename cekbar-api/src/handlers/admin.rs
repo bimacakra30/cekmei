@@ -30,6 +30,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/services/batch", patch(batch_update_services).delete(batch_delete_services))
         .route("/users", get(get_users).post(create_user))
         .route("/users/{id}", patch(update_user).delete(delete_user))
+        .route("/users/{id}/balance", post(adjust_user_balance))
+        .route("/wallet/topups", get(get_wallet_topups))
+        .route("/wallet/transactions", get(get_wallet_transactions))
         .route("/transactions", get(get_transactions))
         .route("/info", get(get_info))
 }
@@ -63,20 +66,30 @@ async fn get_stats(
     let range = q.range.as_deref().unwrap_or("today");
     let order_df = date_filter(range, "o.created_at");
     let pay_df = date_filter(range, "p.confirmed_at");
+    let topup_df = date_filter(range, "COALESCE(t.confirmed_at, t.created_at)");
 
-    // Revenue
-    let rev: (String,) = sqlx::query_as(&format!(
+    // Revenue (QRIS LUNAS + BALANCE paid orders; top-ups are NOT order revenue)
+    let rev_qris: (String,) = sqlx::query_as(&format!(
         "SELECT CAST(COALESCE(SUM(total_amount), 0) AS CHAR) AS total FROM payments p WHERE p.status = 'LUNAS' {}", pay_df
     )).fetch_one(&state.db).await?;
-    let total_revenue: f64 = rev.0.parse().unwrap_or(0.0);
+    let rev_bal: (String,) = sqlx::query_as(&format!(
+        "SELECT CAST(COALESCE(SUM(o.total_price), 0) AS CHAR) AS total FROM orders o \
+         WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING', 'PROCESSING', 'SUCCESS') {}", order_df
+    )).fetch_one(&state.db).await?;
+    let total_revenue: f64 = rev_qris.0.parse::<f64>().unwrap_or(0.0) + rev_bal.0.parse::<f64>().unwrap_or(0.0);
 
-    // Seller cost
-    let seller: (String,) = sqlx::query_as(&format!(
+    // Seller cost (QRIS LUNAS + BALANCE paid orders)
+    let seller_qris: (String,) = sqlx::query_as(&format!(
         "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) AS total \
          FROM orders o JOIN payments p ON p.order_id = o.order_id JOIN services s ON s.service_id = o.service_id \
          WHERE p.status = 'LUNAS' {}", pay_df
     )).fetch_one(&state.db).await?;
-    let total_seller: f64 = seller.0.parse().unwrap_or(0.0);
+    let seller_bal: (String,) = sqlx::query_as(&format!(
+        "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) AS total \
+         FROM orders o JOIN services s ON s.service_id = o.service_id \
+         WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING', 'PROCESSING', 'SUCCESS') {}", order_df
+    )).fetch_one(&state.db).await?;
+    let total_seller: f64 = seller_qris.0.parse::<f64>().unwrap_or(0.0) + seller_bal.0.parse::<f64>().unwrap_or(0.0);
 
     // Order count
     let oc: (i64,) = sqlx::query_as(&format!(
@@ -108,11 +121,17 @@ async fn get_stats(
         "SELECT COUNT(*) FROM orders o WHERE o.status = 'SUCCESS' {}", order_df
     )).fetch_one(&state.db).await?;
 
-    // Revenue chart (last 7 days)
+    // Revenue chart (last 7 days — QRIS LUNAS + BALANCE paid orders)
     let chart_rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT DATE_FORMAT(DATE(confirmed_at), '%Y-%m-%d') as day, \
-         CAST(COALESCE(SUM(total_amount), 0) AS CHAR), COUNT(*) \
-         FROM payments WHERE status = 'LUNAS' AND confirmed_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) \
+        "SELECT day, CAST(COALESCE(SUM(amt), 0) AS CHAR), CAST(SUM(cnt) AS SIGNED) \
+         FROM ( \
+           SELECT DATE_FORMAT(DATE(confirmed_at), '%Y-%m-%d') AS day, total_amount AS amt, 1 AS cnt \
+           FROM payments WHERE status = 'LUNAS' AND confirmed_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) \
+           UNION ALL \
+           SELECT DATE_FORMAT(DATE(created_at), '%Y-%m-%d') AS day, total_price AS amt, 1 AS cnt \
+           FROM orders WHERE payment_method = 'BALANCE' AND status IN ('PENDING', 'PROCESSING', 'SUCCESS') \
+           AND created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) \
+         ) combined \
          GROUP BY day ORDER BY day ASC"
     ).fetch_all(&state.db).await?;
 
@@ -145,17 +164,31 @@ async fn get_stats(
     })).collect();
 
     // Recent orders
-    let recent_rows: Vec<(String, String, String, String, String, chrono::NaiveDateTime, Option<String>)> = sqlx::query_as(&format!(
-        "SELECT o.order_id, u.username, o.service_name, CAST(o.total_price AS CHAR), o.status, o.created_at, p.payment_type \
+    let recent_rows: Vec<(String, String, String, String, String, chrono::NaiveDateTime, Option<String>, String)> = sqlx::query_as(&format!(
+        "SELECT o.order_id, u.username, o.service_name, CAST(o.total_price AS CHAR), o.status, o.created_at, p.payment_type, o.payment_method \
          FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN payments p ON p.order_id = o.order_id \
          WHERE 1=1 {} ORDER BY o.created_at DESC LIMIT 20", order_df
     )).fetch_all(&state.db).await?;
 
-    let recent_orders: Vec<serde_json::Value> = recent_rows.iter().map(|(oid, uname, sname, price, status, created, ptype)| json!({
-        "id": oid, "user": uname, "service": sname,
-        "amount": price.parse::<f64>().unwrap_or(0.0),
-        "status": status, "paymentType": ptype, "date": created.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-    })).collect();
+    let recent_orders: Vec<serde_json::Value> = recent_rows.iter().map(|(oid, uname, sname, price, status, created, ptype, pmethod)| {
+        let effective_ptype = ptype.clone().or_else(|| {
+            if pmethod == "BALANCE" { Some("SALDO".to_string()) } else { None }
+        });
+        json!({
+            "id": oid, "user": uname, "service": sname,
+            "amount": price.parse::<f64>().unwrap_or(0.0),
+            "status": status, "paymentType": effective_ptype, "date": created.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        })
+    }).collect();
+
+    // Wallet totals (liability & top-up volume, separate from order revenue)
+    let (total_user_balance,): (i64,) = sqlx::query_as(
+        "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users"
+    ).fetch_one(&state.db).await?;
+
+    let (total_topup,): (i64,) = sqlx::query_as(&format!(
+        "SELECT CAST(COALESCE(SUM(t.amount), 0) AS SIGNED) FROM topups t WHERE t.status = 'LUNAS' {}", topup_df
+    )).fetch_one(&state.db).await?;
 
     // CEIR balance
     let ceir_balance: Option<f64> = match state.ceirid.get_balance().await {
@@ -176,6 +209,8 @@ async fn get_stats(
             "ordersToday": ot.0,
             "pendingOrders": po.0,
             "ceirBalance": ceir_balance,
+            "totalUserBalance": total_user_balance,
+            "totalTopup": total_topup,
         },
         "charts": {
             "dailyRevenue": daily_revenue,
@@ -217,8 +252,12 @@ async fn get_orders(
     let mut params: Vec<String> = Vec::new();
 
     if let Some(ref ps) = q.payment_status {
-        conditions.push("p.status = ?".to_string());
-        params.push(ps.clone());
+        if ps == "LUNAS" {
+            conditions.push("(p.status = 'LUNAS' OR o.payment_method = 'BALANCE')".to_string());
+        } else if !ps.is_empty() && ps != "ALL" {
+            conditions.push("p.status = ?".to_string());
+            params.push(ps.clone());
+        }
     }
     if let Some(ref os) = q.order_status {
         if os != "ALL" {
@@ -251,7 +290,7 @@ async fn get_orders(
 
     let sql = format!(
         "SELECT o.order_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price, \
-         o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, CAST(o.results AS CHAR) as results, \
+         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, CAST(o.results AS CHAR) as results, \
          o.admin_note, o.is_manual_order, o.created_at, o.updated_at, o.completed_at, \
          u.username, u.email, u.nama, \
          p.payment_id, CAST(p.total_amount AS CHAR) as total_amount, p.status AS payment_status, \
@@ -268,14 +307,26 @@ async fn get_orders(
     let orders: Vec<serde_json::Value> = rows.iter().map(|r| {
         let imei_list = parse_json_or_null(&r.imei_list);
         let results = r.results.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+        let effective_payment_status = r.payment_status.clone().or_else(|| {
+            if r.payment_method == "BALANCE" { Some("LUNAS".to_string()) } else { None }
+        });
+        let effective_payment_type = r.payment_type.clone().or_else(|| {
+            if r.payment_method == "BALANCE" { Some("SALDO".to_string()) } else { None }
+        });
+        let total_price_f64 = r.total_price.parse::<f64>().unwrap_or(0.0);
+        let effective_total_amount = r.total_amount.as_deref()
+            .map(|s| s.parse::<f64>().unwrap_or(0.0))
+            .or_else(|| if r.payment_method == "BALANCE" { Some(total_price_f64) } else { None });
         json!({
             "orderId": r.order_id, "serviceName": r.service_name,
-            "imeiList": imei_list, "totalPrice": r.total_price.parse::<f64>().unwrap_or(0.0),
+            "imeiList": imei_list, "totalPrice": total_price_f64,
+            "paymentMethod": r.payment_method,
             "orderStatus": r.order_status, "ceirOrderId": r.ceir_order_id,
             "statusNote": r.status_note, "roamerMonths": r.roamer_months,
             "results": results, "paymentId": r.payment_id,
-            "paymentStatus": r.payment_status,
-            "totalAmount": r.total_amount.as_deref().map(|s| s.parse::<f64>().unwrap_or(0.0)),
+            "paymentStatus": effective_payment_status,
+            "paymentType": effective_payment_type,
+            "totalAmount": effective_total_amount,
             "username": r.username, "email": r.email, "nama": r.nama,
             "confirmedAt": r.confirmed_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
             "completedAt": r.completed_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
@@ -304,6 +355,7 @@ struct AdminOrderRow {
     service_name: String,
     imei_list: Option<String>,
     total_price: String,
+    payment_method: String,
     order_status: String,
     ceir_order_id: Option<String>,
     status_note: Option<String>,
@@ -396,6 +448,18 @@ async fn process_order(
             )
             .bind(&target).bind(&status_note).bind(now).bind(&body.admin_note).bind(&order_id)
             .execute(&state.db).await?;
+
+            if target == "FAILED" {
+                if let Err(e) = crate::services::wallet_service::refund_order_if_needed(
+                    &state,
+                    &order_id,
+                    Some(&status_note),
+                )
+                .await
+                {
+                    tracing::error!("Admin reject: auto-refund failed for order {}: {}", order_id, e);
+                }
+            }
         }
         _ => {}
     }
@@ -460,7 +524,7 @@ async fn get_manual_orders(
     // Data
     let data_sql = format!(
         "SELECT o.order_id, o.service_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price, \
-         o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, CAST(o.results AS CHAR) as results, o.admin_note, \
+         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, CAST(o.results AS CHAR) as results, o.admin_note, \
          o.processed_by, o.processed_at, o.is_direct_order, o.created_at, o.updated_at, o.completed_at, \
          u.id, u.username, u.email, u.nama, \
          p.payment_id, CAST(p.total_amount AS CHAR) as total_amount, p.status AS payment_status, p.confirmed_at, p.payment_type \
@@ -475,20 +539,31 @@ async fn get_manual_orders(
     let rows: Vec<ManualOrderRow> = data_q.fetch_all(&state.db).await?;
 
     let orders: Vec<serde_json::Value> = rows.iter().map(|r| {
+        let total_price_f64 = r.total_price.parse::<f64>().unwrap_or(0.0);
+        let effective_payment_status = r.payment_status.clone().or_else(|| {
+            if r.payment_method == "BALANCE" { Some("LUNAS".to_string()) } else { None }
+        });
+        let effective_payment_type = r.payment_type.clone().or_else(|| {
+            if r.payment_method == "BALANCE" { Some("SALDO".to_string()) } else { None }
+        });
+        let effective_total_amount = r.total_amount.as_deref()
+            .map(|s| s.parse::<f64>().unwrap_or(0.0))
+            .or_else(|| if r.payment_method == "BALANCE" { Some(total_price_f64) } else { None });
         json!({
             "orderId": r.order_id, "serviceId": r.service_id, "serviceName": r.service_name,
             "imeiList": parse_json_or_null(&r.imei_list),
-            "totalPrice": r.total_price.parse::<f64>().unwrap_or(0.0),
+            "totalPrice": total_price_f64,
+            "paymentMethod": r.payment_method,
             "orderStatus": r.order_status, "ceirOrderId": r.ceir_order_id,
             "statusNote": r.status_note, "roamerMonths": r.roamer_months,
             "results": r.results.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()),
             "adminNote": r.admin_note, "processedBy": r.processed_by,
             "processedAt": r.processed_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
             "isDirectOrder": r.is_direct_order,
-            "paymentId": r.payment_id, "paymentStatus": r.payment_status,
-            "totalAmount": r.total_amount.as_deref().map(|s| s.parse::<f64>().unwrap_or(0.0)),
+            "paymentId": r.payment_id, "paymentStatus": effective_payment_status,
+            "totalAmount": effective_total_amount,
             "confirmedAt": r.confirmed_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
-            "paymentType": r.payment_type,
+            "paymentType": effective_payment_type,
             "username": r.username, "email": r.email, "nama": r.nama,
             "completedAt": r.completed_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
             "createdAt": r.created_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
@@ -521,6 +596,7 @@ struct ManualOrderRow {
     service_name: String,
     imei_list: Option<String>,
     total_price: String,
+    payment_method: String,
     order_status: String,
     ceir_order_id: Option<String>,
     status_note: Option<String>,
@@ -597,6 +673,7 @@ async fn get_services(
     let sql = format!(
         "SELECT id, service_id, service_name, group_name, category, api_provider, api_service_id, \
          CAST(buy_price AS CHAR) as buy_price, CAST(sell_price AS CHAR) as sell_price, \
+         CAST(reseller_price AS CHAR) as reseller_price, \
          time_info, info, is_active, min_qty, max_qty, custom_field_name, custom_field_regex, \
          custom_field_maxlen, allow_bulk, api_type, last_synced_at, created_at, updated_at \
          FROM services {} ORDER BY group_name ASC, service_name ASC \
@@ -618,6 +695,7 @@ async fn get_services(
         "api_provider": r.api_provider, "api_service_id": r.api_service_id,
         "buy_price": r.buy_price.parse::<f64>().unwrap_or(0.0),
         "sell_price": r.sell_price.parse::<f64>().unwrap_or(0.0),
+        "reseller_price": r.reseller_price.as_deref().and_then(|v| v.parse::<f64>().ok()).filter(|&v| v > 0.0),
         "time_info": r.time_info, "info": r.info, "is_active": r.is_active,
         "min_qty": r.min_qty, "max_qty": r.max_qty,
         "custom_field_name": r.custom_field_name, "custom_field_regex": r.custom_field_regex,
@@ -652,6 +730,7 @@ struct ServiceRow {
     api_service_id: Option<String>,
     buy_price: String,
     sell_price: String,
+    reseller_price: Option<String>,
     time_info: String,
     info: Option<String>,
     is_active: bool,
@@ -679,6 +758,7 @@ struct CreateServiceBody {
     api_service_id: Option<String>,
     buy_price: Option<f64>,
     sell_price: Option<f64>,
+    reseller_price: Option<f64>,
     time_info: Option<String>,
     info: Option<String>,
     is_active: Option<bool>,
@@ -702,6 +782,18 @@ async fn create_service(
         return Err(AppError::BadRequest("Nama grup wajib diisi".into()));
     }
 
+    let buy_price = body.buy_price.unwrap_or(0.0);
+    let sell_price = body.sell_price.unwrap_or(0.0);
+    if buy_price < 0.0 || sell_price < 0.0 {
+        return Err(AppError::BadRequest("Harga tidak boleh negatif".into()));
+    }
+    if let Some(rp) = body.reseller_price {
+        if rp < 0.0 {
+            return Err(AppError::BadRequest("Harga reseller tidak boleh negatif".into()));
+        }
+    }
+    let reseller_price = body.reseller_price.filter(|&v| v > 0.0);
+
     let sid = match &body.service_id {
         Some(s) if !s.trim().is_empty() => {
             if s.trim().contains(' ') {
@@ -717,24 +809,44 @@ async fn create_service(
         }
     };
 
+    let time_info = body.time_info.as_deref().unwrap_or("");
+    let info = body.info.as_deref().unwrap_or("");
+    let is_active = body.is_active.unwrap_or(true);
+
     let result = sqlx::query(
         "INSERT INTO services (service_id, service_name, group_name, category, api_provider, api_service_id, \
-         buy_price, sell_price, time_info, info, is_active) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+         buy_price, sell_price, reseller_price, time_info, info, is_active) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind(&sid).bind(sname).bind(gname)
     .bind(&body.category)
     .bind(body.api_provider.as_deref().unwrap_or("manual"))
     .bind(&body.api_service_id)
-    .bind(body.buy_price.unwrap_or(0.0))
-    .bind(body.sell_price.unwrap_or(0.0))
-    .bind(body.time_info.as_deref().unwrap_or(""))
-    .bind(body.info.as_deref().unwrap_or(""))
-    .bind(body.is_active.unwrap_or(true))
+    .bind(buy_price)
+    .bind(sell_price)
+    .bind(reseller_price)
+    .bind(time_info)
+    .bind(info)
+    .bind(is_active)
     .execute(&state.db).await;
 
     match result {
-        Ok(_) => Ok(Json(json!({ "service": { "service_id": sid } }))),
+        Ok(res) => Ok(Json(json!({
+            "service": {
+                "id": res.last_insert_id() as i32,
+                "service_id": sid,
+                "service_name": sname,
+                "group_name": gname,
+                "category": body.category,
+                "buy_price": buy_price,
+                "sell_price": sell_price,
+                "reseller_price": reseller_price,
+                "time_info": time_info,
+                "info": info,
+                "is_active": if is_active { 1 } else { 0 },
+                "last_synced_at": null,
+            }
+        }))),
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("Duplicate") || msg.contains("1062") {
@@ -780,13 +892,44 @@ async fn update_service(
 
     field_str!("service_name");
     field_str!("group_name");
-    field_str!("category");
+    if let Some(v) = body.get("category") {
+        if v.is_null() || v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
+            sets.push("category = NULL".to_string());
+        } else {
+            sets.push("category = ?".to_string());
+            vals.push(v.as_str().unwrap_or("").to_string());
+        }
+    }
     field_str!("api_provider");
     field_str!("api_service_id");
     field_str!("time_info");
     field_str!("info");
     field_num!("buy_price");
     field_num!("sell_price");
+
+    if let Some(v) = body.get("reseller_price") {
+        if v.is_null() || v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
+            sets.push("reseller_price = NULL".to_string());
+        } else {
+            let parsed = v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
+            match parsed {
+                Some(n) if n < 0.0 => {
+                    return Err(AppError::BadRequest("Harga reseller tidak boleh negatif".into()));
+                }
+                Some(n) if n == 0.0 => {
+                    sets.push("reseller_price = NULL".to_string());
+                }
+                Some(n) => {
+                    sets.push("reseller_price = ?".to_string());
+                    vals.push(n.to_string());
+                }
+                None => {
+                    return Err(AppError::BadRequest("Format harga reseller tidak valid".into()));
+                }
+            }
+        }
+    }
 
     if let Some(v) = body.get("is_active") {
         sets.push("is_active = ?".to_string());
@@ -1057,7 +1200,7 @@ async fn get_users(
     let (total,) = count_q.fetch_one(&state.db).await?;
 
     let sql = format!(
-        "SELECT id, nama, username, email, no_hp, role, status, last_login_at, created_at, updated_at \
+        "SELECT id, nama, username, email, no_hp, role, balance, status, last_login_at, created_at, updated_at \
          FROM users {} ORDER BY FIELD(role, 'superadmin', 'admin', 'reseller', 'user'), created_at DESC \
          LIMIT ? OFFSET ?", where_clause
     );
@@ -1069,7 +1212,7 @@ async fn get_users(
 
     let users: Vec<serde_json::Value> = rows.iter().map(|r| json!({
         "id": r.id, "nama": r.nama, "username": r.username, "email": r.email,
-        "no_hp": r.no_hp, "role": r.role, "status": r.status,
+        "no_hp": r.no_hp, "role": r.role, "balance": r.balance, "status": r.status,
         "last_login_at": r.last_login_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
         "created_at": r.created_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
         "updated_at": r.updated_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
@@ -1092,6 +1235,7 @@ struct UserRow {
     email: String,
     no_hp: String,
     role: String,
+    balance: i64,
     status: String,
     last_login_at: Option<chrono::NaiveDateTime>,
     created_at: chrono::NaiveDateTime,
@@ -1321,14 +1465,26 @@ async fn get_transactions(
         return Err(AppError::Forbidden);
     }
 
-    // Fetch all LUNAS payments for summary calculation
+    // Fetch all LUNAS QRIS payments + paid BALANCE orders for summary calculation
     let rows: Vec<TransactionRow> = sqlx::query_as(
-        "SELECT p.payment_id, p.order_id, CAST(p.total_amount AS CHAR) as total_amount, p.payment_type, \
-         p.confirmed_at, p.created_at, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(s.buy_price AS CHAR) as buy_price \
-         FROM payments p JOIN orders o ON o.order_id = p.order_id \
-         JOIN services s ON s.service_id = o.service_id \
-         WHERE p.status = 'LUNAS' \
-         ORDER BY COALESCE(p.confirmed_at, p.created_at) DESC"
+        "SELECT * FROM ( \
+           SELECT p.payment_id, p.order_id, CAST(p.total_amount AS CHAR) AS total_amount, \
+                  COALESCE(p.payment_type, 'QRIS') AS payment_type, \
+                  p.confirmed_at, p.created_at, o.service_name, \
+                  CAST(o.imei_list AS CHAR) AS imei_list, CAST(s.buy_price AS CHAR) AS buy_price \
+           FROM payments p JOIN orders o ON o.order_id = p.order_id \
+           JOIN services s ON s.service_id = o.service_id \
+           WHERE p.status = 'LUNAS' \
+           UNION ALL \
+           SELECT CONCAT('BAL-', o.order_id) AS payment_id, o.order_id, \
+                  CAST(o.total_price AS CHAR) AS total_amount, \
+                  'SALDO' AS payment_type, \
+                  o.created_at AS confirmed_at, o.created_at, o.service_name, \
+                  CAST(o.imei_list AS CHAR) AS imei_list, CAST(s.buy_price AS CHAR) AS buy_price \
+           FROM orders o JOIN services s ON s.service_id = o.service_id \
+           WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING', 'PROCESSING', 'SUCCESS') \
+         ) tx \
+         ORDER BY COALESCE(tx.confirmed_at, tx.created_at) DESC"
     ).fetch_all(&state.db).await?;
 
     // Build all transactions with stable IDs based on payment_id
@@ -1451,4 +1607,377 @@ async fn get_info(
     };
 
     Ok(Json(json!({ "activeUsers": active_users, "ceirBalance": ceir_balance })))
+}
+
+// ── POST /admin/users/{id}/balance ────────────────────────────────────
+
+#[derive(Deserialize)]
+struct AdjustBalanceBody {
+    action: String,
+    amount: i64,
+    note: String,
+}
+
+async fn adjust_user_balance(
+    State(state): State<Arc<AppState>>,
+    caller: CurrentUser,
+    Path(id): Path<i32>,
+    Json(body): Json<AdjustBalanceBody>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !is_admin(&caller) {
+        return Err(AppError::Forbidden);
+    }
+
+    let is_credit = match body.action.trim().to_uppercase().as_str() {
+        "CREDIT" => true,
+        "DEBIT" => false,
+        _ => return Err(AppError::BadRequest("Action harus CREDIT atau DEBIT".into())),
+    };
+
+    let result = crate::services::wallet_service::admin_adjust_balance(
+        &state,
+        id,
+        caller.id,
+        is_credit,
+        body.amount,
+        &body.note,
+    )
+    .await?;
+
+    Ok(Json(result))
+}
+
+// ── GET /admin/wallet/topups ──────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct AdminTopupsQuery {
+    page: Option<u32>,
+    limit: Option<u32>,
+    status: Option<String>,
+    method: Option<String>,
+    search: Option<String>,
+    #[serde(rename = "userId")]
+    user_id: Option<i32>,
+}
+
+#[derive(sqlx::FromRow)]
+struct AdminTopupRow {
+    id: i32,
+    topup_id: String,
+    invoice_number: String,
+    user_id: i32,
+    username: String,
+    user_email: String,
+    user_role: String,
+    method: String,
+    amount: i64,
+    fee: i64,
+    total_amount: i64,
+    status: String,
+    payer_issuer: Option<String>,
+    note: Option<String>,
+    created_by: Option<i32>,
+    created_by_username: Option<String>,
+    confirmed_at: Option<chrono::NaiveDateTime>,
+    expires_at: Option<chrono::NaiveDateTime>,
+    created_at: chrono::NaiveDateTime,
+}
+
+async fn get_wallet_topups(
+    State(state): State<Arc<AppState>>,
+    user: CurrentUser,
+    Query(q): Query<AdminTopupsQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !is_admin(&user) {
+        return Err(AppError::Forbidden);
+    }
+
+    let page = q.page.unwrap_or(1).max(1);
+    let limit = q.limit.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * limit;
+
+    let mut conditions: Vec<String> = Vec::new();
+    let mut params: Vec<String> = Vec::new();
+
+    if let Some(ref st) = q.status {
+        if !st.is_empty() && st != "ALL" {
+            conditions.push("t.status = ?".to_string());
+            params.push(st.clone());
+        }
+    }
+    if let Some(ref m) = q.method {
+        if !m.is_empty() && m != "ALL" {
+            conditions.push("t.method = ?".to_string());
+            params.push(m.clone());
+        }
+    }
+    if let Some(uid) = q.user_id {
+        conditions.push("t.user_id = ?".to_string());
+        params.push(uid.to_string());
+    }
+    if let Some(ref s) = q.search {
+        let s = s.trim();
+        if !s.is_empty() {
+            conditions.push("(t.topup_id LIKE ? OR t.invoice_number LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR t.note LIKE ?)".to_string());
+            let pat = format!("%{}%", s);
+            for _ in 0..5 {
+                params.push(pat.clone());
+            }
+        }
+    }
+
+    let where_clause = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conditions.join(" AND "))
+    };
+
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM topups t JOIN users u ON u.id = t.user_id {}",
+        where_clause
+    );
+    let mut count_q = sqlx::query_as::<_, (i64,)>(&count_sql);
+    for p in &params {
+        count_q = count_q.bind(p);
+    }
+    let (total,) = count_q.fetch_one(&state.db).await?;
+
+    let list_sql = format!(
+        "SELECT t.id, t.topup_id, t.invoice_number, t.user_id, u.username, u.email AS user_email, u.role AS user_role, \
+         t.method, t.amount, t.fee, t.total_amount, t.status, t.payer_issuer, t.note, \
+         t.created_by, a.username AS created_by_username, t.confirmed_at, t.expires_at, t.created_at \
+         FROM topups t \
+         JOIN users u ON u.id = t.user_id \
+         LEFT JOIN users a ON a.id = t.created_by \
+         {} ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
+        where_clause
+    );
+    let mut list_q = sqlx::query_as::<_, AdminTopupRow>(&list_sql);
+    for p in &params {
+        list_q = list_q.bind(p);
+    }
+    list_q = list_q.bind(limit).bind(offset);
+    let rows = list_q.fetch_all(&state.db).await?;
+
+    let (total_user_balance,): (i64,) = sqlx::query_as(
+        "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users"
+    )
+    .fetch_one(&state.db)
+    .await?;
+
+    let (total_topup_lunas, total_topup_count): (i64, i64) = sqlx::query_as(
+        "SELECT CAST(COALESCE(SUM(amount), 0) AS SIGNED), COUNT(*) FROM topups WHERE status = 'LUNAS'"
+    )
+    .fetch_one(&state.db)
+    .await?;
+
+    let topups: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "topupId": r.topup_id,
+                "invoiceNumber": r.invoice_number,
+                "userId": r.user_id,
+                "username": r.username,
+                "userEmail": r.user_email,
+                "userRole": r.user_role,
+                "method": r.method,
+                "amount": r.amount,
+                "fee": r.fee,
+                "totalAmount": r.total_amount,
+                "status": r.status,
+                "payerIssuer": r.payer_issuer,
+                "note": r.note,
+                "createdBy": r.created_by,
+                "createdByUsername": r.created_by_username,
+                "confirmedAt": r.confirmed_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
+                "expiresAt": r.expires_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
+                "createdAt": r.created_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            })
+        })
+        .collect();
+
+    let total_pages = ((total as f64) / (limit as f64)).ceil() as u32;
+
+    Ok(Json(json!({
+        "topups": topups,
+        "summary": {
+            "totalUserBalance": total_user_balance,
+            "totalTopupLunas": total_topup_lunas,
+            "totalTopupCount": total_topup_count,
+        },
+        "pagination": {
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "totalPages": total_pages,
+        }
+    })))
+}
+
+// ── GET /admin/wallet/transactions ────────────────────────────────────
+
+#[derive(Deserialize)]
+struct AdminWalletTxQuery {
+    page: Option<u32>,
+    limit: Option<u32>,
+    #[serde(rename = "type")]
+    tx_type: Option<String>,
+    direction: Option<String>,
+    category: Option<String>,
+    search: Option<String>,
+    #[serde(rename = "userId")]
+    user_id: Option<i32>,
+}
+
+#[derive(sqlx::FromRow)]
+struct AdminWalletTxRow {
+    id: i64,
+    user_id: i32,
+    username: String,
+    user_email: String,
+    user_role: String,
+    tx_type: String,
+    direction: String,
+    service_category: String,
+    amount: i64,
+    balance_before: i64,
+    balance_after: i64,
+    reference_id: String,
+    title: String,
+    description: Option<String>,
+    created_by: Option<i32>,
+    created_by_username: Option<String>,
+    created_at: chrono::NaiveDateTime,
+}
+
+async fn get_wallet_transactions(
+    State(state): State<Arc<AppState>>,
+    user: CurrentUser,
+    Query(q): Query<AdminWalletTxQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !is_admin(&user) {
+        return Err(AppError::Forbidden);
+    }
+
+    let page = q.page.unwrap_or(1).max(1);
+    let limit = q.limit.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * limit;
+
+    let mut conditions: Vec<String> = Vec::new();
+    let mut params: Vec<String> = Vec::new();
+
+    if let Some(ref t) = q.tx_type {
+        if !t.is_empty() && t != "ALL" {
+            conditions.push("wt.type = ?".to_string());
+            params.push(t.clone());
+        }
+    }
+    if let Some(ref d) = q.direction {
+        if !d.is_empty() && d != "ALL" {
+            conditions.push("wt.direction = ?".to_string());
+            params.push(d.clone());
+        }
+    }
+    if let Some(ref c) = q.category {
+        if !c.is_empty() && c != "ALL" {
+            conditions.push("wt.service_category = ?".to_string());
+            params.push(c.clone());
+        }
+    }
+    if let Some(uid) = q.user_id {
+        conditions.push("wt.user_id = ?".to_string());
+        params.push(uid.to_string());
+    }
+    if let Some(ref s) = q.search {
+        let s = s.trim();
+        if !s.is_empty() {
+            conditions.push("(wt.reference_id LIKE ? OR wt.title LIKE ? OR wt.description LIKE ? OR u.username LIKE ? OR u.email LIKE ?)".to_string());
+            let pat = format!("%{}%", s);
+            for _ in 0..5 {
+                params.push(pat.clone());
+            }
+        }
+    }
+
+    let where_clause = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conditions.join(" AND "))
+    };
+
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM wallet_transactions wt JOIN users u ON u.id = wt.user_id {}",
+        where_clause
+    );
+    let mut count_q = sqlx::query_as::<_, (i64,)>(&count_sql);
+    for p in &params {
+        count_q = count_q.bind(p);
+    }
+    let (total,) = count_q.fetch_one(&state.db).await?;
+
+    let list_sql = format!(
+        "SELECT wt.id, wt.user_id, u.username, u.email AS user_email, u.role AS user_role, \
+         wt.type AS tx_type, wt.direction, wt.service_category, wt.amount, \
+         wt.balance_before, wt.balance_after, wt.reference_id, wt.title, wt.description, \
+         wt.created_by, a.username AS created_by_username, wt.created_at \
+         FROM wallet_transactions wt \
+         JOIN users u ON u.id = wt.user_id \
+         LEFT JOIN users a ON a.id = wt.created_by \
+         {} ORDER BY wt.created_at DESC, wt.id DESC LIMIT ? OFFSET ?",
+        where_clause
+    );
+    let mut list_q = sqlx::query_as::<_, AdminWalletTxRow>(&list_sql);
+    for p in &params {
+        list_q = list_q.bind(p);
+    }
+    list_q = list_q.bind(limit).bind(offset);
+    let rows = list_q.fetch_all(&state.db).await?;
+
+    let (total_user_balance,): (i64,) = sqlx::query_as(
+        "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users"
+    )
+    .fetch_one(&state.db)
+    .await?;
+
+    let transactions: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "userId": r.user_id,
+                "username": r.username,
+                "userEmail": r.user_email,
+                "userRole": r.user_role,
+                "type": r.tx_type,
+                "direction": r.direction,
+                "serviceCategory": r.service_category,
+                "amount": r.amount,
+                "balanceBefore": r.balance_before,
+                "balanceAfter": r.balance_after,
+                "referenceId": r.reference_id,
+                "title": r.title,
+                "description": r.description,
+                "createdBy": r.created_by,
+                "createdByUsername": r.created_by_username,
+                "createdAt": r.created_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            })
+        })
+        .collect();
+
+    let total_pages = ((total as f64) / (limit as f64)).ceil() as u32;
+
+    Ok(Json(json!({
+        "transactions": transactions,
+        "summary": {
+            "totalUserBalance": total_user_balance,
+        },
+        "pagination": {
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "totalPages": total_pages,
+        }
+    })))
 }

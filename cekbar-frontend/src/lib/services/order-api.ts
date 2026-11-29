@@ -60,7 +60,22 @@ export async function placeOrder(params: {
   serviceName: string;
   imeiList: string[];
   pricePerUnit: number;
-}): Promise<Order & { paymentId?: string; qrisId?: string; trxId?: string; qrImage?: string; fee?: number; totalAmount?: number; expiresAt?: string; isDirectOrder?: boolean; results?: unknown; ceirOrderId?: string }> {
+  paymentMethod?: "BALANCE" | "QRIS";
+}): Promise<Order & {
+  paymentId?: string;
+  qrisId?: string;
+  trxId?: string;
+  qrImage?: string;
+  fee?: number;
+  totalAmount?: number;
+  expiresAt?: string;
+  isDirectOrder?: boolean;
+  results?: unknown;
+  ceirOrderId?: string;
+  balance?: number;
+  refunded?: boolean;
+  statusNote?: string;
+}> {
   const res = await fetch("/api/orders", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -82,7 +97,7 @@ export async function placeOrder(params: {
     throw error;
   }
 
-  // Direct order (reseller) — different response shape
+  // Direct order (paid via BALANCE) — instant order flow
   if (data.isDirectOrder) {
     return {
       orderId: data.orderId,
@@ -96,6 +111,9 @@ export async function placeOrder(params: {
       createdAt: new Date().toISOString(),
       isDirectOrder: true,
       ceirOrderId: data.ceirOrderId ?? undefined,
+      balance: typeof data.balance === "number" ? data.balance : undefined,
+      refunded: Boolean(data.refunded),
+      statusNote: data.statusNote ?? undefined,
     };
   }
 

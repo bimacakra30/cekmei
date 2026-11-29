@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   CheckCircle2,
   Loader2,
@@ -11,6 +11,8 @@ import {
   ShieldAlert,
   BookOpen,
   Info,
+  Wallet,
+  XCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { parseIMEIList, formatRupiah } from "@/lib/utils";
@@ -18,6 +20,7 @@ import { placeOrder } from "@/lib/services";
 import { ImeiInput } from "./imei-input";
 import type { Service, Order } from "@/types";
 import { setSessionFlag, isSessionFlagActive } from "@/lib/session-flag";
+import { refreshAuth, updateCachedBalance, useAuth } from "@/hooks/use-auth";
 
 const SyaratKetentuanContent = lazy(() =>
   import("@/pages/main/TermsPage").then((m) => ({ default: m.SyaratKetentuanContent }))
@@ -31,6 +34,7 @@ type ServiceOrderPageProps = {
 
 export function ServiceOrderPage({ services, categorySlug, categoryLabel }: ServiceOrderPageProps) {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [selectedIndex, setSelectedIndex] = useState(() => {
     const firstActive = services.findIndex(s => s.isOnline);
     return firstActive >= 0 ? firstActive : 0;
@@ -41,6 +45,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     const initial = services[firstActive >= 0 ? firstActive : 0];
     return initial ? !initial.requiresAgreement : false;
   });
+  const [preferredPayment, setPreferredPayment] = useState<"BALANCE" | "QRIS">("BALANCE");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [showTnC, setShowTnC] = useState(false);
@@ -51,6 +56,8 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     orderId: string;
     status: string;
     serviceName: string;
+    refunded?: boolean;
+    statusNote?: string;
   } | null>(null);
 
   const service = services[selectedIndex];
@@ -72,6 +79,10 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
 
   const { valid: validImeis, invalid: invalidImeis } = parseIMEIList(imeiText);
   const totalPrice = validImeis.length * (service?.pricePerUnit ?? 0);
+  const userBalance = user?.balance ?? 0;
+  const hasEnoughBalance = totalPrice > 0 ? userBalance >= totalPrice : userBalance > 0;
+  const activePaymentMethod: "BALANCE" | "QRIS" =
+    preferredPayment === "BALANCE" && hasEnoughBalance ? "BALANCE" : "QRIS";
   const canSubmit = Boolean(service) && validImeis.length > 0 && agreed && !isSubmitting;
 
   const handleSelectService = (index: number) => {
@@ -94,21 +105,41 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     setIsSubmitting(true);
     setOrderError(null);
     try {
-      type PlaceOrderResult = Order & { paymentId?: string; isDirectOrder?: boolean };
+      type PlaceOrderResult = Order & {
+        paymentId?: string;
+        isDirectOrder?: boolean;
+        balance?: number;
+        refunded?: boolean;
+        statusNote?: string;
+      };
       const order = await placeOrder({
         serviceId: service.id,
         serviceName: service.name,
         imeiList: validImeis,
         pricePerUnit: service.pricePerUnit,
+        paymentMethod: activePaymentMethod,
       }) as PlaceOrderResult;
 
       if (order.isDirectOrder) {
+        if (typeof order.balance === "number") {
+          updateCachedBalance(order.balance);
+        } else {
+          void refreshAuth();
+        }
+        setImeiText("");
+
+        if (order.status === "SUCCESS" && categorySlug === "cek-imei") {
+          navigate(`/riwayat/pesanan-ceir?open=${order.orderId}`);
+          return;
+        }
+
         setDirectOrderResult({
           orderId: order.orderId,
           status: order.status,
           serviceName: service.name,
+          refunded: order.refunded,
+          statusNote: order.statusNote,
         });
-        setImeiText("");
         return;
       }
 
@@ -124,7 +155,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     } finally {
       setIsSubmitting(false);
     }
-  }, [canSubmit, service, validImeis, navigate]);
+  }, [canSubmit, service, validImeis, activePaymentMethod, categorySlug, navigate]);
 
   if (!service) return null;
 
@@ -190,12 +221,24 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                     {svc.processTime && (
                       <span className="text-xs text-muted-foreground">{svc.processTime}</span>
                     )}
-                    <span className={cn(
-                      "text-sm font-semibold mt-0.5",
-                      isSelected ? "text-brand-primary" : "text-muted-foreground"
-                    )}>
-                      {formatRupiah(svc.pricePerUnit)} / IMEI
-                    </span>
+                    <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                      <span className={cn(
+                        "text-sm font-semibold",
+                        isSelected ? "text-brand-primary" : "text-muted-foreground"
+                      )}>
+                        {formatRupiah(svc.pricePerUnit)} / IMEI
+                      </span>
+                      {svc.isResellerPrice && svc.normalPrice && (
+                        <span className="text-[11px] line-through text-muted-foreground">
+                          {formatRupiah(svc.normalPrice)}
+                        </span>
+                      )}
+                    </div>
+                    {svc.isResellerPrice && (
+                      <span className="inline-flex self-start items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-400 mt-0.5">
+                        Harga Reseller
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -267,8 +310,22 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
 
               <div className="px-5 py-4 space-y-2.5">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Harga per IMEI</span>
-                  <span className="text-foreground font-semibold tabular-nums">{formatRupiah(service.pricePerUnit)}</span>
+                  <span className="text-muted-foreground">
+                    Harga per IMEI
+                    {service.isResellerPrice && (
+                      <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-400">
+                        Reseller
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex items-baseline gap-1.5 tabular-nums">
+                    {service.isResellerPrice && service.normalPrice && (
+                      <span className="text-xs line-through text-muted-foreground">
+                        {formatRupiah(service.normalPrice)}
+                      </span>
+                    )}
+                    <span className="text-foreground font-semibold">{formatRupiah(service.pricePerUnit)}</span>
+                  </span>
                 </div>
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-muted-foreground">IMEI valid</span>
@@ -294,12 +351,75 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 </p>
               </div>
 
-              <div className="mx-5 flex items-center gap-2.5 px-3.5 py-3 bg-muted/60 border border-border rounded-lg">
-                <QrCode size={16} className="text-brand-primary shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs font-semibold text-foreground">Bayar dengan QRIS</p>
-                  <p className="text-[10px] text-muted-foreground mt-0.5">GoPay, DANA, OVO, ShopeePay, e-wallet</p>
-                </div>
+              {/* Pilihan Metode Pembayaran */}
+              <div className="mx-5 space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Metode Pembayaran
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasEnoughBalance) setPreferredPayment("BALANCE");
+                  }}
+                  disabled={!hasEnoughBalance}
+                  className={cn(
+                    "w-full flex items-center gap-2.5 px-3.5 py-3 rounded-lg border text-left transition-all",
+                    activePaymentMethod === "BALANCE"
+                      ? "border-brand-primary bg-blue-50/70 dark:bg-blue-500/15"
+                      : hasEnoughBalance
+                      ? "border-border bg-muted/40 hover:border-brand-primary/50 cursor-pointer"
+                      : "border-border bg-muted/20 opacity-65 cursor-not-allowed"
+                  )}
+                >
+                  <Wallet size={16} className="text-brand-primary shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-foreground">Potong Saldo Akun</p>
+                      <span className="text-[11px] font-bold text-foreground tabular-nums">
+                        {formatRupiah(userBalance)}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-muted-foreground mt-0.5">
+                      {hasEnoughBalance
+                        ? "Instan tanpa scan QRIS · Auto-refund jika gagal"
+                        : "Saldo tidak cukup untuk pesanan ini"}
+                    </p>
+                  </div>
+                </button>
+
+                {!hasEnoughBalance && (
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px]">
+                    <span className="text-amber-800 dark:text-amber-300 font-medium">
+                      Saldo belum mencukupi
+                    </span>
+                    <Link
+                      to="/saldo/topup"
+                      className="font-bold text-brand-primary hover:underline shrink-0"
+                    >
+                      Top Up Saldo →
+                    </Link>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setPreferredPayment("QRIS")}
+                  className={cn(
+                    "w-full flex items-center gap-2.5 px-3.5 py-3 rounded-lg border text-left transition-all cursor-pointer",
+                    activePaymentMethod === "QRIS"
+                      ? "border-brand-primary bg-blue-50/70 dark:bg-blue-500/15"
+                      : "border-border bg-muted/40 hover:border-brand-primary/50"
+                  )}
+                >
+                  <QrCode size={16} className="text-brand-primary shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-semibold text-foreground">Bayar dengan QRIS</p>
+                    <p className="text-[10px] text-muted-foreground mt-0.5">
+                      GoPay, DANA, OVO, ShopeePay, m-banking
+                    </p>
+                  </div>
+                </button>
               </div>
 
               <div className="p-5">
@@ -307,7 +427,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                   onClick={handleSubmit}
                   disabled={!canSubmit}
                   className={cn(
-                    "w-full py-3.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all",
+                    "w-full py-3.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer",
                     canSubmit
                       ? "gradient-brand text-white hover:opacity-90 active:scale-[0.98]"
                       : "bg-muted text-muted-foreground cursor-not-allowed"
@@ -321,7 +441,9 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                   ) : (
                     <>
                       {canSubmit
-                        ? `Bayar ${formatRupiah(totalPrice)}`
+                        ? activePaymentMethod === "BALANCE"
+                          ? `Bayar Saldo ${formatRupiah(totalPrice)}`
+                          : `Bayar QRIS ${formatRupiah(totalPrice)}`
                         : "Masukkan IMEI"
                       }
                     </>
@@ -398,11 +520,24 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-6 text-center space-y-4">
-              <div className="w-14 h-14 rounded-full bg-emerald-500/10 flex items-center justify-center mx-auto">
-                <CheckCircle2 size={28} className="text-emerald-500" />
+              <div className={cn(
+                "w-14 h-14 rounded-full flex items-center justify-center mx-auto",
+                directOrderResult.status === "FAILED"
+                  ? "bg-red-500/10"
+                  : "bg-emerald-500/10"
+              )}>
+                {directOrderResult.status === "FAILED" ? (
+                  <XCircle size={28} className="text-red-600 dark:text-red-400" />
+                ) : (
+                  <CheckCircle2 size={28} className="text-emerald-600 dark:text-emerald-400" />
+                )}
               </div>
               <div>
-                <h3 className="text-lg font-bold text-foreground">Order Berhasil Dibuat</h3>
+                <h3 className="text-lg font-bold text-foreground">
+                  {directOrderResult.status === "FAILED"
+                    ? "Order Gagal Diproses"
+                    : "Order Berhasil Dibuat"}
+                </h3>
                 <p className="text-sm text-muted-foreground mt-1">
                   {directOrderResult.serviceName}
                 </p>
@@ -414,13 +549,26 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Status</span>
-                  <span className="text-amber-600 dark:text-amber-400 font-semibold text-xs">
-                    {directOrderResult.status === "PENDING" ? "Menunggu Proses" : directOrderResult.status}
+                  <span className={cn(
+                    "font-semibold text-xs",
+                    directOrderResult.status === "FAILED"
+                      ? "text-red-700 dark:text-red-400"
+                      : "text-amber-800 dark:text-amber-400"
+                  )}>
+                    {directOrderResult.status === "PENDING"
+                      ? "Menunggu Proses"
+                      : directOrderResult.status === "FAILED"
+                      ? "Gagal"
+                      : directOrderResult.status}
                   </span>
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">
-                Pesanan akan diproses oleh admin. Cek progress di menu Riwayat.
+                {directOrderResult.status === "FAILED"
+                  ? directOrderResult.refunded
+                    ? "Saldo Anda telah dikembalikan otomatis ke akun. Cek detail di Riwayat Saldo."
+                    : directOrderResult.statusNote ?? "Pesanan gagal diproses."
+                  : "Pembayaran saldo berhasil. Cek progress pesanan Anda di menu Riwayat."}
               </p>
               <button
                 onClick={() => setDirectOrderResult(null)}

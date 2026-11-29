@@ -48,7 +48,7 @@ async fn gopay(
         return Err(AppError::Unauthorized);
     }
 
-    // Find payment
+    // Find payment first; if not found, check wallet topups
     let payment: Option<(String, String, String, String)> = sqlx::query_as(
         "SELECT payment_id, order_id, CAST(total_amount AS CHAR) as total_amount, status FROM payments WHERE trx_id = ? LIMIT 1"
     )
@@ -59,8 +59,52 @@ async fn gopay(
     let (payment_id, order_id, _total, status) = match payment {
         Some(p) => p,
         None => {
-            tracing::error!("GoPay webhook: payment not found for trx_id={}", trx_id);
-            return Ok(Json(json!({ "status": "error", "message": "Payment not found" })));
+            // Check wallet topups table
+            let topup: Option<(String, String)> = sqlx::query_as(
+                "SELECT topup_id, status FROM topups WHERE trx_id = ? LIMIT 1"
+            )
+            .bind(trx_id)
+            .fetch_optional(&state.db)
+            .await?;
+
+            match topup {
+                Some((topup_id, topup_status)) => {
+                    if event != "payment.success" {
+                        return Ok(Json(json!({ "received": true })));
+                    }
+                    if topup_status != "MENUNGGU" {
+                        return Ok(Json(json!({ "received": true, "message": "Already processed" })));
+                    }
+
+                    let transaction = data.get("transaction");
+                    let confirmed_at = transaction
+                        .and_then(|t| t.get("transaction_time"))
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.fZ").ok())
+                        .unwrap_or_else(|| chrono::Utc::now().naive_utc());
+                    let gopay_txn_id = transaction.and_then(|t| t.get("transaction_id")).and_then(|v| v.as_str());
+                    let payer_issuer = transaction.and_then(|t| t.get("payer_issuer")).and_then(|v| v.as_str());
+
+                    let credited = crate::services::wallet_service::confirm_topup_payment(
+                        &state,
+                        &topup_id,
+                        confirmed_at,
+                        gopay_txn_id,
+                        payer_issuer,
+                    )
+                    .await?;
+
+                    return Ok(Json(json!({
+                        "received": true,
+                        "topupId": topup_id,
+                        "credited": credited,
+                    })));
+                }
+                None => {
+                    tracing::error!("GoPay webhook: payment/topup not found for trx_id={}", trx_id);
+                    return Ok(Json(json!({ "status": "error", "message": "Payment not found" })));
+                }
+            }
         }
     };
 
@@ -256,6 +300,18 @@ async fn ceir(
     .await?;
 
     tracing::info!("CEIR webhook: order {} updated to {} — {}", local_order_id, db_status, status_note);
+
+    if db_status == "FAILED" {
+        if let Err(e) = crate::services::wallet_service::refund_order_if_needed(
+            &state,
+            &local_order_id,
+            Some(&status_note),
+        )
+        .await
+        {
+            tracing::error!("CEIR webhook: auto-refund failed for order {}: {}", local_order_id, e);
+        }
+    }
 
     Ok(Json(json!({ "ok": true })))
 }

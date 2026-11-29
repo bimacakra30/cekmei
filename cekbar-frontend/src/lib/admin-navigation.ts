@@ -24,12 +24,13 @@ export const adminNavigation: AdminNavGroup[] = [
       { label: "Pesanan", href: "/admin/pesanan", icon: "ShoppingCart" },
       { label: "Pesanan Manual", href: "/admin/pesanan-manual", icon: "ClipboardList" },
       { label: "Transaksi", href: "/admin/transaksi", icon: "Receipt" },
+      { label: "Saldo & Top Up", href: "/admin/saldo", icon: "Wallet" },
     ],
   },
   {
     title: "SISTEM",
     items: [
-      { label: "Pengguna", href: "/admin/users", icon: "Users", superadminOnly: true },
+      { label: "Pengguna", href: "/admin/users", icon: "Users" },
       { label: "Pengaturan", href: "/admin/pengaturan", icon: "Settings" },
     ],
   },
@@ -44,8 +45,9 @@ export function getAdminPageInfo(pathname: string): { title: string; subtitle: s
     "/admin/layanan": { title: "Kelola Layanan", subtitle: "Sinkronisasi & manajemen layanan dari DHRU API" },
     "/admin/pesanan": { title: "Kelola Pesanan", subtitle: "Semua pesanan dari seluruh pengguna" },
     "/admin/pesanan-manual": { title: "Pesanan Manual", subtitle: "Order yang perlu diproses manual (Add Roamer / Unblock IMEI)" },
-    "/admin/transaksi": { title: "Riwayat Transaksi", subtitle: "Log keuangan & mutasi saldo" },
-    "/admin/users": { title: "Kelola Pengguna", subtitle: "Manajemen akun & role pengguna" },
+    "/admin/transaksi": { title: "Riwayat Transaksi", subtitle: "Log keuangan & omzet pesanan" },
+    "/admin/saldo": { title: "Saldo & Top Up", subtitle: "Monitoring top up QRIS, top up manual admin, dan mutasi saldo" },
+    "/admin/users": { title: "Kelola Pengguna", subtitle: "Manajemen akun, role, dan saldo pengguna" },
     "/admin/pengaturan": { title: "Pengaturan", subtitle: "Konfigurasi keamanan sistem" },
   };
 

@@ -9,6 +9,8 @@ export type Service = {
   iconColor: string;
   isOnline: boolean;
   pricePerUnit: number;
+  normalPrice?: number;
+  isResellerPrice?: boolean;
   requiresAgreement: boolean;
   processTime?: string;
   bannerInfo?: string;

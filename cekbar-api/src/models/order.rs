@@ -22,6 +22,7 @@ pub struct Order {
     pub service_name: String,
     pub imei_list: serde_json::Value,
     pub total_price: Decimal,
+    pub payment_method: String,
     pub status: OrderStatus,
     pub dhru_order_id: Option<String>,
     pub ceir_order_id: Option<String>,

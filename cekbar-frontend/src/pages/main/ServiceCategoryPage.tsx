@@ -11,6 +11,9 @@ type DbService = {
   group_name: string;
   category: string | null;
   sell_price: number;
+  reseller_price?: number | null;
+  effective_price?: number;
+  is_reseller_price?: boolean;
   time_info: string;
   info: string | null;
   min_qty: number;
@@ -69,7 +72,9 @@ function dbServiceToService(dbSvc: DbService, categorySlug: string): Service {
     icon: "Package",
     iconColor: "#3B82F6",
     isOnline: dbSvc.is_active,
-    pricePerUnit: dbSvc.sell_price,
+    pricePerUnit: dbSvc.effective_price ?? dbSvc.sell_price,
+    normalPrice: dbSvc.sell_price,
+    isResellerPrice: Boolean(dbSvc.is_reseller_price),
     requiresAgreement: config?.requiresAgreement ?? false,
     processTime: dbSvc.time_info || undefined,
     bannerInfo: config?.bannerInfo,

@@ -2,12 +2,13 @@ use std::sync::Arc;
 use axum::{
     extract::{Query, State},
     routing::get,
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::error::AppResult;
+use crate::middleware::auth::CurrentUser;
 use crate::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -22,8 +23,24 @@ struct ServiceQuery {
 
 async fn list_public(
     State(state): State<Arc<AppState>>,
+    user: Option<Extension<CurrentUser>>,
     Query(q): Query<ServiceQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    let caller_role = if let Some(Extension(u)) = user {
+        let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ? LIMIT 1")
+            .bind(u.id)
+            .fetch_optional(&state.db)
+            .await?;
+        db_role
+            .map(|(r,)| r)
+            .unwrap_or_else(|| format!("{:?}", u.role).to_lowercase())
+    } else {
+        "guest".to_string()
+    };
+
+    let is_reseller = caller_role == "reseller";
+    let can_see_reseller_price = matches!(caller_role.as_str(), "reseller" | "admin" | "superadmin");
+
     let mut where_clause = "category IS NOT NULL".to_string();
     let mut binds: Vec<String> = Vec::new();
 
@@ -43,6 +60,7 @@ async fn list_public(
     let sql = format!(
         r#"SELECT id, service_id, service_name, group_name, category,
                   CAST(sell_price AS CHAR) as sell_price,
+                  CAST(reseller_price AS CHAR) as reseller_price,
                   COALESCE(time_info, '') as time_info,
                   info,
                   COALESCE(min_qty, 1) as min_qty,
@@ -74,13 +92,28 @@ async fn list_public(
     let total = services.len();
 
     let services_json: Vec<serde_json::Value> = services.iter().map(|s| {
+        let sell_price = s.sell_price.parse::<f64>().unwrap_or(0.0);
+        let reseller_price = s.reseller_price
+            .as_deref()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|&v| v > 0.0);
+        let effective_price = if is_reseller {
+            reseller_price.unwrap_or(sell_price)
+        } else {
+            sell_price
+        };
+        let is_reseller_price = is_reseller && reseller_price.map(|rp| rp < sell_price).unwrap_or(false);
+
         json!({
             "id": s.id,
             "service_id": s.service_id,
             "service_name": s.service_name,
             "group_name": s.group_name,
             "category": s.category,
-            "sell_price": s.sell_price.parse::<f64>().unwrap_or(0.0),
+            "sell_price": sell_price,
+            "reseller_price": if can_see_reseller_price { json!(reseller_price) } else { json!(null) },
+            "effective_price": effective_price,
+            "is_reseller_price": is_reseller_price,
             "time_info": s.time_info,
             "info": s.info,
             "min_qty": s.min_qty,
@@ -108,6 +141,7 @@ struct ServicePublicRow {
     group_name: String,
     category: Option<String>,
     sell_price: String,
+    reseller_price: Option<String>,
     time_info: String,
     info: Option<String>,
     min_qty: i32,

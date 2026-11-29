@@ -84,6 +84,7 @@ export default function App() {
           <Route path="/layanan/:categorySlug" element={<ServiceCategoryPage />} />
           <Route path="/riwayat/pesanan-ceir" element={<HistoryCeirPage />} />
           <Route path="/riwayat/pesanan-gsm" element={<HistoryGsmPage />} />
+          <Route path="/riwayat/layanan-server" element={<AddRoamerPage />} />
           <Route path="/riwayat/add-roamer" element={<AddRoamerPage />} />
           <Route path="/saldo/topup" element={<TopUpPage />} />
           <Route path="/saldo/bayar/:topupId" element={<TopUpPaymentPage />} />

@@ -168,27 +168,94 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: num
   return `${cut}...`;
 }
 
+function drawWrappedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines = 3
+): number {
+  const words = text.split(/\s+/);
+  let line = "";
+  let linesDrawn = 0;
+
+  for (let i = 0; i < words.length; i++) {
+    const testLine = line ? `${line} ${words[i]}` : words[i];
+    if (ctx.measureText(testLine).width > maxWidth && line) {
+      linesDrawn += 1;
+      if (linesDrawn >= maxLines) {
+        ctx.fillText(truncateText(ctx, `${line} ${words.slice(i).join(" ")}`, maxWidth), x, y + (linesDrawn - 1) * lineHeight);
+        return linesDrawn;
+      }
+      ctx.fillText(line, x, y + (linesDrawn - 1) * lineHeight);
+      line = words[i];
+    } else {
+      line = testLine;
+    }
+  }
+
+  if (line) {
+    linesDrawn += 1;
+    ctx.fillText(line, x, y + (linesDrawn - 1) * lineHeight);
+  }
+  return linesDrawn;
+}
+
+function getStatusNote(rows: ParsedRow[]): string {
+  const uniqueBadges = Array.from(new Set(rows.map((r) => r.badgeText.toUpperCase())));
+  if (uniqueBadges.length === 1) {
+    const badge = uniqueBadges[0];
+    if (badge === "REGISTERED") {
+      return "IMEI terdaftar resmi di database CEIR dan siap digunakan pada jaringan operator seluler Indonesia.";
+    }
+    if (badge === "UNKNOWN") {
+      return "IMEI belum tercatat dalam database CEIR Indonesia pada saat pengecekan dilakukan.";
+    }
+    if (badge === "UNREGISTERED") {
+      return "IMEI berstatus tidak terdaftar (Unregistered) pada sistem CEIR Indonesia.";
+    }
+    if (badge === "ROAMER AKTIF" || badge === "ROAMER") {
+      return "IMEI memiliki status Roamer aktif. Perhatikan tanggal masa berlaku yang tertera pada detail di atas.";
+    }
+    if (badge === "EXPIRED") {
+      return "Masa berlaku status Roamer untuk IMEI ini telah berakhir pada saat pengecekan dilakukan.";
+    }
+  }
+  return "Dokumen ini dihasilkan otomatis oleh sistem cekbar.com sesuai data hasil verifikasi pada waktu pengecekan di atas.";
+}
+
 export async function generateImeiCertificateBlob(order: CertificateOrderInput): Promise<Blob> {
   const { serviceTitle, rows } = parseCertificateRows(order);
 
-  const W = 1080;
-  const pad = 48;
+  // Portrait mobile-first canvas (3:4 minimum aspect ratio, expands dynamically for multi-IMEI)
+  const W = 900;
+  const pad = 32;
   const cardX = pad;
   const cardW = W - pad * 2;
-  const headerH = 186;
-  const metaH = 148;
-  const footerH = 92;
+  const innerPad = 40;
+  const contentX = cardX + innerPad;
+  const contentW = cardW - innerPad * 2;
 
-  // Calculate dynamic rows height
-  const rowHeights = rows.map((r) => 84 + (r.sublines.length > 0 ? r.sublines.length * 30 + 16 : 0));
-  const rowsGap = 16;
+  const headerH = 268;
+  const metaH = 264;
+  const infoBoxH = 122;
+  const footerH = 132;
+
+  // Dynamic per-IMEI row height (generous portrait typography)
+  const rowHeights = rows.map((r) => 136 + (r.sublines.length > 0 ? r.sublines.length * 34 + 26 : 0));
+  const rowsGap = 18;
   const rowsSectionH =
-    48 + // section label
+    32 + // top padding
+    38 + // section label
     rowHeights.reduce((acc, h) => acc + h, 0) +
     Math.max(0, rows.length - 1) * rowsGap +
-    36; // bottom breathing room
+    32; // gap before info box
 
-  const cardH = headerH + metaH + rowsSectionH + footerH;
+  const naturalCardH = headerH + metaH + rowsSectionH + infoBoxH + 32 + footerH;
+  const minCardH = 1140; // ~3:4 portrait minimum so 1-IMEI cards fill phone screens cleanly
+  const cardH = Math.max(naturalCardH, minCardH);
   const H = cardH + pad * 2;
 
   const canvas = document.createElement("canvas");
@@ -203,27 +270,27 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
 
   // Soft card shadow
   ctx.save();
-  ctx.shadowColor = "rgba(15, 23, 42, 0.10)";
-  ctx.shadowBlur = 36;
-  ctx.shadowOffsetY = 14;
-  drawRoundedRect(ctx, cardX, pad, cardW, cardH, 28);
+  ctx.shadowColor = "rgba(15, 23, 42, 0.12)";
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 12;
+  drawRoundedRect(ctx, cardX, pad, cardW, cardH, 32);
   ctx.fillStyle = "#FFFFFF";
   ctx.fill();
   ctx.restore();
 
   // Clip inside main card
   ctx.save();
-  drawRoundedRect(ctx, cardX, pad, cardW, cardH, 28);
+  drawRoundedRect(ctx, cardX, pad, cardW, cardH, 32);
   ctx.clip();
 
   // Subtle diagonal watermark across card body
   ctx.save();
   ctx.translate(W / 2, H / 2);
   ctx.rotate((-24 * Math.PI) / 180);
-  ctx.font = "700 30px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.font = "700 32px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
   ctx.fillStyle = "rgba(37, 99, 235, 0.045)";
   ctx.textAlign = "center";
-  for (let wy = -H; wy <= H; wy += 130) {
+  for (let wy = -H; wy <= H; wy += 140) {
     for (let wx = -W; wx <= W; wx += 290) {
       ctx.fillText("cekbar.com", wx, wy);
     }
@@ -241,61 +308,61 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
   // Decorative subtle circles in header
   ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
   ctx.beginPath();
-  ctx.arc(cardX + cardW - 60, pad + 30, 120, 0, Math.PI * 2);
+  ctx.arc(cardX + cardW - 50, pad + 40, 140, 0, Math.PI * 2);
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(cardX + cardW - 190, pad + headerH + 20, 90, 0, Math.PI * 2);
+  ctx.arc(cardX + cardW - 180, pad + headerH + 20, 105, 0, Math.PI * 2);
   ctx.fill();
 
   // Cekbar vector logo mark
-  const logoX = cardX + 44;
-  const logoY = pad + 44;
-  drawRoundedRect(ctx, logoX, logoY, 54, 54, 14);
+  const logoX = contentX;
+  const logoY = pad + 42;
+  drawRoundedRect(ctx, logoX, logoY, 64, 64, 16);
   ctx.fillStyle = "rgba(255, 255, 255, 0.18)";
   ctx.fill();
   ctx.strokeStyle = "#FFFFFF";
-  ctx.lineWidth = 4.5;
+  ctx.lineWidth = 5;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.beginPath();
-  ctx.moveTo(logoX + 15, logoY + 28);
-  ctx.lineTo(logoX + 24, logoY + 37);
-  ctx.lineTo(logoX + 40, logoY + 19);
+  ctx.moveTo(logoX + 18, logoY + 33);
+  ctx.lineTo(logoX + 28, logoY + 44);
+  ctx.lineTo(logoX + 47, logoY + 22);
   ctx.stroke();
 
   // Brand name
   ctx.fillStyle = "#FFFFFF";
-  ctx.font = "800 32px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.font = "800 38px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText("Cekbar", logoX + 70, logoY + 2);
+  ctx.fillText("Cekbar", logoX + 82, logoY + 2);
 
   ctx.fillStyle = "rgba(219, 234, 254, 0.92)";
-  ctx.font = "600 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-  ctx.fillText("PLATFORM VERIFIKASI IMEI CEIR", logoX + 70, logoY + 39);
+  ctx.font = "600 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillText("PLATFORM VERIFIKASI IMEI CEIR", logoX + 82, logoY + 46);
 
-  // Header badge (right)
+  // Header badge (stacked cleanly for portrait)
   const pillText = "BUKTI HASIL CEK IMEI";
-  ctx.font = "700 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-  const pillW = ctx.measureText(pillText).width + 32;
-  const pillX = cardX + cardW - 44 - pillW;
-  const pillY = logoY + 9;
-  drawRoundedRect(ctx, pillX, pillY, pillW, 36, 18);
+  ctx.font = "700 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  const pillW = ctx.measureText(pillText).width + 36;
+  const pillX = contentX;
+  const pillY = pad + 136;
+  drawRoundedRect(ctx, pillX, pillY, pillW, 38, 19);
   ctx.fillStyle = "rgba(255, 255, 255, 0.18)";
   ctx.fill();
   ctx.fillStyle = "#FFFFFF";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(pillText, pillX + pillW / 2, pillY + 18);
+  ctx.fillText(pillText, pillX + pillW / 2, pillY + 19);
 
   // Service title inside header
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   ctx.fillStyle = "#FFFFFF";
-  ctx.font = "700 24px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-  ctx.fillText(truncateText(ctx, serviceTitle, cardW - 88), logoX, pad + 124);
+  ctx.font = "800 32px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillText(truncateText(ctx, serviceTitle, contentW), contentX, pad + 194);
 
-  // Meta grid section
+  // Meta section (portrait stacked rows — zero truncation on long Order ID)
   const metaY = pad + headerH;
   ctx.fillStyle = "#F8FAFC";
   ctx.fillRect(cardX, metaY, cardW, metaH);
@@ -306,41 +373,60 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
   ctx.lineTo(cardX + cardW, metaY + metaH);
   ctx.stroke();
 
-  const col1X = cardX + 44;
-  const col2X = cardX + cardW / 2 + 16;
-
-  const drawMetaField = (x: number, y: number, label: string, val: string, mono = false) => {
+  const drawMetaField = (
+    x: number,
+    y: number,
+    maxW: number,
+    label: string,
+    val: string,
+    mono = false
+  ) => {
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
     ctx.fillStyle = "#64748B";
-    ctx.font = "700 13px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.font = "700 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
     ctx.fillText(label, x, y);
     ctx.fillStyle = "#0F172A";
     ctx.font = mono
-      ? "700 18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
-      : "700 18px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-    ctx.fillText(truncateText(ctx, val, cardW / 2 - 70), x, y + 22);
+      ? "700 23px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+      : "700 22px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.fillText(truncateText(ctx, val, maxW), x, y + 25);
   };
 
-  drawMetaField(col1X, metaY + 24, "ORDER ID", order.orderId, true);
-  drawMetaField(col2X, metaY + 24, "WAKTU PENGECEKAN", formatDate(order.createdAt));
-  drawMetaField(col1X, metaY + 86, "LAYANAN", order.serviceName);
-  drawMetaField(col2X, metaY + 86, "TOTAL PERANGKAT", `${rows.length} IMEI`);
+  // Row 1: Full-width ORDER ID
+  drawMetaField(contentX, metaY + 28, contentW, "ORDER ID", order.orderId, true);
+
+  // Subtle divider inside meta
+  ctx.strokeStyle = "#E2E8F0";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(contentX, metaY + 96);
+  ctx.lineTo(contentX + contentW, metaY + 96);
+  ctx.stroke();
+
+  // Row 2: 2 columns — WAKTU PENGECEKAN & TOTAL PERANGKAT
+  const col2X = contentX + Math.round(contentW * 0.58);
+  drawMetaField(contentX, metaY + 112, Math.round(contentW * 0.54), "WAKTU PENGECEKAN", formatDate(order.createdAt));
+  drawMetaField(col2X, metaY + 112, Math.round(contentW * 0.42), "TOTAL PERANGKAT", `${rows.length} IMEI`);
+
+  // Row 3: Full-width LAYANAN
+  drawMetaField(contentX, metaY + 190, contentW, "LAYANAN", order.serviceName);
 
   // Results section
-  let curY = metaY + metaH + 28;
+  let curY = metaY + metaH + 32;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
   ctx.fillStyle = "#64748B";
-  ctx.font = "700 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-  ctx.fillText("HASIL VERIFIKASI IMEI", col1X, curY);
-  curY += 32;
-
-  const rowX = cardX + 44;
-  const rowW = cardW - 88;
+  ctx.font = "700 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillText("HASIL VERIFIKASI IMEI", contentX, curY);
+  curY += 38;
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const rh = rowHeights[i];
     const palette = TONE_PALETTE[r.tone];
 
-    drawRoundedRect(ctx, rowX, curY, rowW, rh, 16);
+    drawRoundedRect(ctx, contentX, curY, contentW, rh, 20);
     ctx.fillStyle = "#FFFFFF";
     ctx.fill();
     ctx.strokeStyle = "#E2E8F0";
@@ -348,32 +434,27 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
     ctx.stroke();
 
     // Left accent strip
-    drawRoundedRect(ctx, rowX + 1, curY + 14, 6, rh - 28, 3);
+    drawRoundedRect(ctx, contentX + 1, curY + 18, 8, rh - 36, 4);
     ctx.fillStyle = palette.text;
     ctx.fill();
 
-    // IMEI number
+    // Top line: IMEI #n (left) + Status Pill (right)
     ctx.fillStyle = "#64748B";
-    ctx.font = "600 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.font = "700 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
     ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillText(`IMEI #${i + 1}`, rowX + 26, curY + 16);
+    ctx.textBaseline = "middle";
+    ctx.fillText(`IMEI #${i + 1}`, contentX + 28, curY + 40);
 
-    ctx.fillStyle = "#0F172A";
-    ctx.font = "700 26px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-    ctx.fillText(r.imei, rowX + 26, curY + 36);
-
-    // Status pill
-    ctx.font = "800 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-    const badgeW = ctx.measureText(r.badgeText).width + 34;
-    const badgeH = 38;
-    const badgeX = rowX + rowW - 22 - badgeW;
-    const badgeY = curY + 23;
-    drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 19);
+    ctx.font = "800 19px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+    const badgeW = ctx.measureText(r.badgeText).width + 40;
+    const badgeH = 42;
+    const badgeX = contentX + contentW - 24 - badgeW;
+    const badgeY = curY + 19;
+    drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 21);
     ctx.fillStyle = palette.bg;
     ctx.fill();
     ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 2;
     ctx.stroke();
 
     ctx.fillStyle = palette.text;
@@ -381,29 +462,56 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
     ctx.textBaseline = "middle";
     ctx.fillText(r.badgeText, badgeX + badgeW / 2, badgeY + badgeH / 2);
 
+    // Prominent 15-digit IMEI number
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#0F172A";
+    ctx.font = "700 38px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.fillText(truncateText(ctx, r.imei, contentW - 56), contentX + 28, curY + 74);
+
     // Optional sublines
     if (r.sublines.length > 0) {
       ctx.strokeStyle = "#F1F5F9";
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(rowX + 24, curY + 78);
-      ctx.lineTo(rowX + rowW - 24, curY + 78);
+      ctx.moveTo(contentX + 28, curY + 130);
+      ctx.lineTo(contentX + contentW - 24, curY + 130);
       ctx.stroke();
 
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillStyle = "#475569";
-      ctx.font = "500 16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+      ctx.font = "500 19px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
       r.sublines.forEach((line, idx) => {
-        ctx.fillText(truncateText(ctx, line, rowW - 52), rowX + 26, curY + 90 + idx * 30);
+        ctx.fillText(truncateText(ctx, line, contentW - 56), contentX + 28, curY + 144 + idx * 34);
       });
     }
 
     curY += rh + rowsGap;
   }
 
-  // Footer
+  // Footer & Verification Note Box pinned near the bottom for balanced portrait framing
   const footerY = pad + cardH - footerH;
+  const infoBoxY = footerY - infoBoxH - 32;
+
+  drawRoundedRect(ctx, contentX, infoBoxY, contentW, infoBoxH, 18);
+  ctx.fillStyle = "#F8FAFC";
+  ctx.fill();
+  ctx.strokeStyle = "#E2E8F0";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = "#475569";
+  ctx.font = "700 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillText("CATATAN VERIFIKASI", contentX + 24, infoBoxY + 20);
+
+  ctx.fillStyle = "#334155";
+  ctx.font = "500 18px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  drawWrappedText(ctx, getStatusNote(rows), contentX + 24, infoBoxY + 46, contentW - 48, 26, 2);
+
+  // Footer
   ctx.fillStyle = "#F8FAFC";
   ctx.fillRect(cardX, footerY, cardW, footerH);
   ctx.strokeStyle = "#E2E8F0";
@@ -413,25 +521,24 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
   ctx.lineTo(cardX + cardW, footerY);
   ctx.stroke();
 
-  ctx.textAlign = "left";
+  ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = "#047857";
-  ctx.font = "700 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-  ctx.fillText("✓  Terverifikasi melalui cekbar.com", col1X, footerY + footerH / 2 - 10);
+  ctx.font = "700 20px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillText("✓  Terverifikasi melalui cekbar.com", cardX + cardW / 2, footerY + 34);
 
   ctx.fillStyle = "#64748B";
-  ctx.font = "500 13px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-  ctx.fillText("Simpan atau bagikan kartu ini sebagai bukti pengecekan IMEI resmi.", col1X, footerY + footerH / 2 + 14);
+  ctx.font = "500 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillText("Simpan atau bagikan kartu ini sebagai bukti pengecekan IMEI resmi.", cardX + cardW / 2, footerY + 66);
 
-  ctx.textAlign = "right";
   ctx.fillStyle = "#1D4ED8";
-  ctx.font = "700 17px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-  ctx.fillText("https://cekbar.com", cardX + cardW - 44, footerY + footerH / 2);
+  ctx.font = "700 19px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  ctx.fillText("https://cekbar.com", cardX + cardW / 2, footerY + 100);
 
   ctx.restore();
 
   // Outer card crisp border
-  drawRoundedRect(ctx, cardX, pad, cardW, cardH, 28);
+  drawRoundedRect(ctx, cardX, pad, cardW, cardH, 32);
   ctx.strokeStyle = "#E2E8F0";
   ctx.lineWidth = 2;
   ctx.stroke();

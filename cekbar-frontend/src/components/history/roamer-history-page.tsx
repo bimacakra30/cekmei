@@ -1,9 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
-  Search, ChevronLeft, ChevronRight, Loader2, ExternalLink,
-  ChevronDown, ChevronUp, Eye, Clock,
-  AlertCircle, Copy, Check, CreditCard,
+  Search, ChevronLeft, ChevronRight, Loader2,
+  Eye, Clock, AlertCircle, Copy, Check, CreditCard,
 } from "lucide-react";
 import { formatRupiah, formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
@@ -40,26 +39,6 @@ type HistoryOrder = {
   isManualOrder?: boolean;
 };
 
-
-function calcDuration(startIso: string, endIso: string | null): string {
-  if (!endIso) return "—";
-  const start = new Date(startIso).getTime();
-  const end = new Date(endIso).getTime();
-  const diffMs = end - start;
-  if (diffMs < 0) return "—";
-
-  const seconds = Math.floor(diffMs / 1000);
-  if (seconds < 60) return `${seconds} detik`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} menit`;
-  const hours = Math.floor(minutes / 60);
-  const remainMins = minutes % 60;
-  if (hours < 24) return remainMins > 0 ? `${hours} jam ${remainMins} menit` : `${hours} jam`;
-  const days = Math.floor(hours / 24);
-  const remainHours = hours % 24;
-  return remainHours > 0 ? `${days} hari ${remainHours} jam` : `${days} hari`;
-}
-
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
 
@@ -71,10 +50,11 @@ function CopyButton({ text }: { text: string }) {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       }}
-      className="p-1 rounded hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
-      title="Copy"
+      className="p-1 rounded hover:bg-muted transition-colors text-muted-foreground hover:text-foreground shrink-0"
+      title="Salin"
+      aria-label="Salin"
     >
-      {copied ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+      {copied ? <Check size={11} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={11} />}
     </button>
   );
 }
@@ -136,8 +116,8 @@ function DetailModal({ order, onClose }: { order: HistoryOrder; onClose: () => v
           </div>
         </div>
 
-        <div className="px-6 py-5 space-y-5">
-          <div className="grid grid-cols-2 gap-4">
+        <div className="px-5 sm:px-6 py-5 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <InfoCell label="Order ID" value={currentOrder.orderId} mono />
             {currentOrder.dhruOrderId && (
               <InfoCell label="DHRU Order ID" value={currentOrder.dhruOrderId} mono />
@@ -269,6 +249,91 @@ function InfoCell({ label, value, mono }: { label: string; value: string; mono?:
   );
 }
 
+function MobileRoamerOrderCard({
+  order,
+  onViewDetail,
+}: {
+  order: HistoryOrder;
+  onViewDetail: (order: HistoryOrder) => void;
+}) {
+  const sc = statusConfig[order.status] ?? statusConfig.PENDING;
+  const StatusIcon = sc.icon;
+
+  return (
+    <div className="border border-border rounded-xl p-4 space-y-3 bg-card">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
+            <p className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400 truncate">
+              {order.orderId}
+            </p>
+            <CopyButton text={order.orderId} />
+          </div>
+          <p className="text-[10px] text-muted-foreground mt-0.5">{formatDate(order.createdAt)}</p>
+          {order.dhruOrderId && (
+            <p className="text-[10px] text-muted-foreground font-mono mt-0.5 truncate">
+              DHRU: {order.dhruOrderId}
+            </p>
+          )}
+        </div>
+        <span className={cn("shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold", sc.pill)}>
+          <StatusIcon size={11} />
+          {sc.label}
+        </span>
+      </div>
+
+      <div className="space-y-2 text-sm">
+        <div className="flex justify-between items-start gap-3">
+          <span className="text-muted-foreground text-xs shrink-0">Layanan:</span>
+          <span className="font-medium text-foreground text-xs text-right">{order.serviceName}</span>
+        </div>
+        <div className="flex justify-between items-start gap-3">
+          <span className="text-muted-foreground text-xs shrink-0">IMEI:</span>
+          <div className="flex flex-wrap gap-1 justify-end">
+            {order.imeiList.slice(0, 2).map((imei, i) => (
+              <span key={i} className="text-[10px] font-mono bg-muted text-muted-foreground px-1.5 py-0.5 rounded">
+                {imei}
+              </span>
+            ))}
+            {order.imeiList.length > 2 && (
+              <span className="text-[10px] text-muted-foreground">+{order.imeiList.length - 2}</span>
+            )}
+          </div>
+        </div>
+        <div className="flex justify-between items-center gap-3">
+          <span className="text-muted-foreground text-xs shrink-0">Waktu Selesai:</span>
+          <span className="text-foreground text-xs text-right">
+            {order.completedAt ? formatDate(order.completedAt) : "—"}
+          </span>
+        </div>
+        <div className="flex justify-between items-center gap-3">
+          <span className="text-muted-foreground text-xs shrink-0">Biaya:</span>
+          <span className="font-bold text-foreground text-xs">{formatRupiah(order.totalPrice)}</span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 pt-1">
+        <button
+          onClick={() => onViewDetail(order)}
+          className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-border text-xs font-semibold text-foreground hover:bg-muted transition-colors"
+        >
+          <Eye size={13} />
+          Lihat Detail
+        </button>
+        {order.status === "PENDING_PAYMENT" && order.paymentId && (
+          <Link
+            to={`/pembayaran/${order.paymentId}`}
+            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
+          >
+            <CreditCard size={13} />
+            Bayar Sekarang
+          </Link>
+        )}
+      </div>
+    </div>
+  );
+}
+
 type RoamerHistoryPageProps = {
   category: "CEIR" | "GSM" | "UNLOCK_IMEI";
   title: string;
@@ -283,11 +348,8 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
     selectedOrder, setSelectedOrder, handleCloseDetail, allStatuses,
   } = useOrderHistory<HistoryOrder>({ category });
 
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); }, []);
-
   return (
-    <div className="space-y-4 animate-fade-in">
+    <div className="space-y-4">
 
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1 max-w-md">
@@ -297,13 +359,13 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
             placeholder="Order ID atau IMEI..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2.5 text-sm bg-card border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+            className="w-full pl-9 pr-4 py-2 text-sm bg-card border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary transition-colors"
           />
         </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="text-sm bg-card border border-border rounded-xl px-3 py-2.5 text-foreground focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+          className="text-sm bg-card border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-2 focus:ring-brand-primary/30"
         >
           <option value="">Semua Status</option>
           {allStatuses.map((s) => (
@@ -312,133 +374,145 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
         </select>
       </div>
 
-      <div className="bg-card rounded-2xl border border-border overflow-hidden shadow-sm">
-        <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+      <div className="bg-card rounded-xl border border-border overflow-hidden">
+        <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-foreground">{title}</h2>
             <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>
           </div>
-          <span className="text-xs text-muted-foreground bg-muted px-2.5 py-1 rounded-lg font-medium">
+          <span className="text-xs text-muted-foreground shrink-0">
             {loading ? "..." : `${pagination.total} pesanan`}
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px]">
-            <caption className="sr-only">Riwayat pesanan roamer</caption>
-            <thead>
-              <tr className="border-b border-border bg-muted/30">
-                <th className="text-left text-[12px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Order ID</th>
-                <th className="text-left text-[12px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Layanan</th>
-                <th className="text-left text-[12px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">IMEI</th>
-                <th className="text-center text-[12px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Status</th>
-                <th className="text-center text-[12px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Waktu Order</th>
-                <th className="text-center text-[12px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Waktu Selesai</th>
-                <th className="text-center text-[12px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={7} className="py-16 text-center">
-                    <Loader2 size={24} className="animate-spin mx-auto text-muted-foreground mb-2" />
-                    <p className="text-sm text-muted-foreground">Memuat riwayat...</p>
-                  </td>
-                </tr>
-              ) : orders.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-16 text-center">
-                    <p className="text-sm text-muted-foreground">{emptyMessage}</p>
-                    <p className="text-xs text-muted-foreground/60 mt-1">
-                      {search || statusFilter ? "Coba ubah filter pencarian" : "Pesanan akan muncul di sini setelah Anda melakukan order"}
-                    </p>
-                  </td>
-                </tr>
-              ) : (
-                orders.map((order) => {
-                  const sc = statusConfig[order.status] ?? statusConfig.PENDING;
-                  const StatusIcon = sc.icon;
+        {loading ? (
+          <div className="py-14 text-center">
+            <Loader2 size={24} className="animate-spin mx-auto text-muted-foreground mb-2" />
+            <p className="text-sm text-muted-foreground">Memuat riwayat...</p>
+          </div>
+        ) : orders.length === 0 ? (
+          <div className="py-14 text-center px-4">
+            <p className="text-sm text-muted-foreground">{emptyMessage}</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              {search || statusFilter ? "Coba ubah filter pencarian" : "Pesanan akan muncul di sini setelah Anda melakukan order"}
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="md:hidden space-y-3 p-3">
+              {orders.map((order) => (
+                <MobileRoamerOrderCard
+                  key={order.orderId}
+                  order={order}
+                  onViewDetail={setSelectedOrder}
+                />
+              ))}
+            </div>
 
-                  return (
-                    <tr
-                      key={order.orderId}
-                      className="border-b border-border hover:bg-muted/20 transition-colors"
-                    >
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1">
-                          <span className="text-xs font-mono font-semibold text-foreground">{order.orderId}</span>
-                          <CopyButton text={order.orderId} />
-                        </div>
-                        {order.dhruOrderId && (
-                          <p className="text-[9px] text-muted-foreground/60 font-mono mt-0.5">
-                            DHRU: {order.dhruOrderId}
-                          </p>
-                        )}
-                      </td>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full">
+                <caption className="sr-only">Riwayat pesanan roamer</caption>
+                <thead>
+                  <tr className="border-b border-border bg-muted/30">
+                    <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Order ID</th>
+                    <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Layanan</th>
+                    <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">IMEI</th>
+                    <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Status</th>
+                    <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Waktu Order</th>
+                    <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Waktu Selesai</th>
+                    <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orders.map((order) => {
+                    const sc = statusConfig[order.status] ?? statusConfig.PENDING;
+                    const StatusIcon = sc.icon;
 
-                      <td className="px-4 py-3">
-                        <p className="text-xs text-foreground font-medium leading-snug">{order.serviceName}</p>
-                      </td>
-
-                      <td className="px-4 py-3">
-                        <div className="flex flex-col gap-0.5">
-                          {order.imeiList.slice(0, 2).map((imei, i) => (
-                            <span key={i} className="text-[12px] font-mono text-muted-foreground">{imei}</span>
-                          ))}
-                          {order.imeiList.length > 2 && (
-                            <span className="text-[10px] text-muted-foreground/60">
-                              +{order.imeiList.length - 2} lainnya
-                            </span>
+                    return (
+                      <tr
+                        key={order.orderId}
+                        className="border-b border-border hover:bg-muted/20 transition-colors"
+                      >
+                        <td className="px-4 py-3.5">
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs font-mono font-medium text-foreground whitespace-nowrap">{order.orderId}</span>
+                            <CopyButton text={order.orderId} />
+                          </div>
+                          {order.dhruOrderId && (
+                            <p className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                              DHRU: {order.dhruOrderId}
+                            </p>
                           )}
-                        </div>
-                      </td>
+                        </td>
 
-                      <td className="px-4 py-3 text-center">
-                        <span className={cn("inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold", sc.pill)}>
-                          <StatusIcon size={11} />
-                          {sc.label}
-                        </span>
-                      </td>
+                        <td className="px-4 py-3.5">
+                          <p className="text-sm text-foreground font-medium leading-snug">{order.serviceName}</p>
+                        </td>
 
-                      <td className="px-4 py-3 text-center">
-                        <span className="text-[11px] text-muted-foreground">{formatDate(order.createdAt)}</span>
-                      </td>
+                        <td className="px-4 py-3.5">
+                          <div className="flex flex-wrap gap-1 max-w-[200px]">
+                            {order.imeiList.slice(0, 2).map((imei, i) => (
+                              <span key={i} className="text-[10px] font-mono bg-muted text-muted-foreground px-1.5 py-0.5 rounded">
+                                {imei}
+                              </span>
+                            ))}
+                            {order.imeiList.length > 2 && (
+                              <span className="text-[10px] text-muted-foreground px-1 py-0.5">
+                                +{order.imeiList.length - 2} lainnya
+                              </span>
+                            )}
+                          </div>
+                        </td>
 
-                      <td className="px-4 py-3 text-center">
-                        <span className="text-[11px] text-muted-foreground">
-                          {order.completedAt ? formatDate(order.completedAt) : "—"}
-                        </span>
-                      </td>
+                        <td className="px-4 py-3.5 text-center">
+                          <span className={cn("inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap", sc.pill)}>
+                            <StatusIcon size={11} />
+                            {sc.label}
+                          </span>
+                        </td>
 
-                      <td className="px-4 py-3 text-center">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            onClick={() => setSelectedOrder(order)}
-                            className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
-                            title="Detail"
-                          >
-                            <Eye size={14} />
-                          </button>
-                          {order.status === "PENDING_PAYMENT" && order.paymentId && (
-                            <Link to={`/pembayaran/${order.paymentId}`}
-                              className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors text-blue-500"
-                              title="Bayar"
+                        <td className="px-4 py-3.5 text-center">
+                          <span className="text-xs text-muted-foreground whitespace-nowrap">{formatDate(order.createdAt)}</span>
+                        </td>
+
+                        <td className="px-4 py-3.5 text-center">
+                          <span className="text-xs text-muted-foreground whitespace-nowrap">
+                            {order.completedAt ? formatDate(order.completedAt) : "—"}
+                          </span>
+                        </td>
+
+                        <td className="px-4 py-3.5 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => setSelectedOrder(order)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-medium text-foreground hover:bg-muted transition-colors"
+                              aria-label="Lihat detail pesanan"
                             >
-                              <CreditCard size={14} />
-                            </Link>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                              <Eye size={12} />
+                              Lihat
+                            </button>
+                            {order.status === "PENDING_PAYMENT" && order.paymentId && (
+                              <Link to={`/pembayaran/${order.paymentId}`}
+                                className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors text-blue-600 dark:text-blue-400"
+                                title="Bayar"
+                                aria-label="Lanjutkan pembayaran"
+                              >
+                                <CreditCard size={14} />
+                              </Link>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
 
         {pagination.totalPages > 1 && (
-          <div className="flex items-center justify-between px-5 py-3 border-t border-border">
+          <div className="flex items-center justify-between px-4 py-3 border-t border-border">
             <p className="text-xs text-muted-foreground">
               Halaman {pagination.page} dari {pagination.totalPages} ({pagination.total} total)
             </p>
@@ -446,6 +520,7 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
               <button
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={page === 1}
+                aria-label="Halaman sebelumnya"
                 className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground disabled:opacity-40"
               >
                 <ChevronLeft size={16} />
@@ -454,6 +529,7 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
               <button
                 onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
                 disabled={page === pagination.totalPages}
+                aria-label="Halaman berikutnya"
                 className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground disabled:opacity-40"
               >
                 <ChevronRight size={16} />
@@ -463,7 +539,7 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
         )}
       </div>
 
-      {mounted && selectedOrder && createPortal(
+      {selectedOrder && createPortal(
         <DetailModal order={selectedOrder} onClose={handleCloseDetail} />,
         document.body
       )}

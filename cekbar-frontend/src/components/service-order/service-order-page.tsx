@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { lazy, Suspense, useState, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import {
@@ -16,9 +16,12 @@ import { cn } from "@/lib/utils";
 import { parseIMEIList, formatRupiah } from "@/lib/utils";
 import { placeOrder } from "@/lib/services";
 import { ImeiInput } from "./imei-input";
-import { SyaratKetentuanContent } from "@/pages/main/TermsPage";
 import type { Service, Order } from "@/types";
 import { setSessionFlag, isSessionFlagActive } from "@/lib/session-flag";
+
+const SyaratKetentuanContent = lazy(() =>
+  import("@/pages/main/TermsPage").then((m) => ({ default: m.SyaratKetentuanContent }))
+);
 
 type ServiceOrderPageProps = {
   services: Service[];
@@ -33,29 +36,30 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     return firstActive >= 0 ? firstActive : 0;
   });
   const [imeiText, setImeiText] = useState("");
-  const [agreed, setAgreed] = useState(false);
+  const [agreed, setAgreed] = useState(() => {
+    const firstActive = services.findIndex(s => s.isOnline);
+    const initial = services[firstActive >= 0 ? firstActive : 0];
+    return initial ? !initial.requiresAgreement : false;
+  });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [showTnC, setShowTnC] = useState(false);
-  const [showUnblockInfo, setShowUnblockInfo] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const [showUnblockInfo, setShowUnblockInfo] = useState(
+    () => categorySlug === "unblock-imei" && !isSessionFlagActive("unblock_info_shown")
+  );
+  const [directOrderResult, setDirectOrderResult] = useState<{
+    orderId: string;
+    status: string;
+    serviceName: string;
+  } | null>(null);
 
   const service = services[selectedIndex];
 
   useEffect(() => {
-    if (service) setAgreed(!service.requiresAgreement);
-  }, [selectedIndex, service?.requiresAgreement]);
-
-  useEffect(() => { setMounted(true); }, []);
-
-  if (!service) return null;
-
-  useEffect(() => {
-    if (categorySlug === "unblock-imei" && !isSessionFlagActive("unblock_info_shown")) {
-      setShowUnblockInfo(true);
+    if (showUnblockInfo) {
       setSessionFlag("unblock_info_shown");
     }
-  }, [categorySlug]);
+  }, [showUnblockInfo]);
 
   useEffect(() => {
     if (showTnC || showUnblockInfo) {
@@ -66,22 +70,26 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     return () => { document.body.style.overflow = ""; };
   }, [showTnC, showUnblockInfo]);
 
-  useEffect(() => {
-    setOrderError(null);
-  }, [selectedIndex, imeiText]);
-
   const { valid: validImeis, invalid: invalidImeis } = parseIMEIList(imeiText);
   const totalPrice = validImeis.length * (service?.pricePerUnit ?? 0);
-  const canSubmit = validImeis.length > 0 && agreed && !isSubmitting;
+  const canSubmit = Boolean(service) && validImeis.length > 0 && agreed && !isSubmitting;
 
-  const [directOrderResult, setDirectOrderResult] = useState<{
-    orderId: string;
-    status: string;
-    serviceName: string;
-  } | null>(null);
+  const handleSelectService = (index: number) => {
+    setSelectedIndex(index);
+    setOrderError(null);
+    const nextService = services[index];
+    if (nextService) {
+      setAgreed(!nextService.requiresAgreement);
+    }
+  };
+
+  const handleImeiChange = (nextVal: string) => {
+    setImeiText(nextVal);
+    if (orderError) setOrderError(null);
+  };
 
   const handleSubmit = useCallback(async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || !service) return;
 
     setIsSubmitting(true);
     setOrderError(null);
@@ -118,8 +126,10 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     }
   }, [canSubmit, service, validImeis, navigate]);
 
+  if (!service) return null;
+
   return (
-    <div className="max-w-6xl mx-auto animate-fade-in pb-20">
+    <div className="max-w-6xl mx-auto pb-20">
 
       <div className="mb-8">
         <p className="text-sm text-muted-foreground mb-2">
@@ -151,7 +161,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 return (
                   <button
                     key={svc.id}
-                    onClick={() => { if (!isDisabled) setSelectedIndex(i); }}
+                    onClick={() => { if (!isDisabled) handleSelectService(i); }}
                     disabled={isDisabled}
                     className={cn(
                       "flex flex-col gap-1 px-4 py-3.5 rounded-xl border-2 text-left transition-colors",
@@ -168,7 +178,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                       </span>
                       <span className={cn(
                         "inline-flex items-center gap-1 text-[10px] font-medium shrink-0",
-                        svc.isOnline ? "text-emerald-500" : "text-red-500"
+                        svc.isOnline ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400"
                       )}>
                         <span className={cn(
                           "w-1.5 h-1.5 rounded-full",
@@ -198,7 +208,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
             <div className="bg-card rounded-xl border border-border p-5">
               <ImeiInput
                 value={imeiText}
-                onChange={setImeiText}
+                onChange={handleImeiChange}
                 label={service.inputLabel}
                 disabled={isSubmitting}
               />
@@ -249,7 +259,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
             <div className="rounded-xl overflow-hidden shadow-sm border border-border">
 
               <div className="gradient-brand px-5 pt-5 pb-4">
-                <p className="text-[11px] font-semibold text-white/60 uppercase tracking-wide mb-1.5">Ringkasan</p>
+                <p className="text-[11px] font-semibold text-white/95 uppercase tracking-wide mb-1.5">Ringkasan</p>
                 <h3 className="text-base font-bold text-white leading-snug">{service.name}</h3>
               </div>
 
@@ -267,7 +277,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 {invalidImeis.length > 0 && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">Perlu diperbaiki</span>
-                    <span className="text-red-500 font-semibold tabular-nums">{invalidImeis.length} baris</span>
+                    <span className="text-red-600 dark:text-red-400 font-semibold tabular-nums">{invalidImeis.length} baris</span>
                   </div>
                 )}
               </div>
@@ -278,7 +288,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 <p className="text-xs text-muted-foreground mb-1">Total bayar</p>
                 <p className={cn(
                   "text-2xl font-extrabold tracking-tight transition-colors",
-                  validImeis.length > 0 ? "text-foreground" : "text-muted-foreground/30"
+                  validImeis.length > 0 ? "text-foreground" : "text-muted-foreground"
                 )}>
                   {formatRupiah(totalPrice)}
                 </p>
@@ -326,7 +336,8 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                     </div>
                     <button
                       onClick={() => setOrderError(null)}
-                      className="text-red-400/60 hover:text-red-500 transition-colors shrink-0 mt-0.5"
+                      aria-label="Tutup pesan kesalahan"
+                      className="text-red-600/80 hover:text-red-700 dark:text-red-400 transition-colors shrink-0 mt-0.5"
                     >
                       <X size={14} />
                     </button>
@@ -346,7 +357,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
         </div>
       </div>
 
-      {mounted && showTnC && createPortal(
+      {showTnC && createPortal(
         <div
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4"
           onClick={(e) => { if (e.target === e.currentTarget) setShowTnC(false); }}
@@ -361,20 +372,23 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
               </div>
               <button
                 onClick={() => setShowTnC(false)}
+                aria-label="Tutup"
                 className="p-2 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
               >
                 <X size={18} />
               </button>
             </div>
             <div className="p-6 overflow-y-auto">
-              <SyaratKetentuanContent />
+              <Suspense fallback={<div className="py-10 flex justify-center"><Loader2 size={20} className="animate-spin text-muted-foreground" /></div>}>
+                <SyaratKetentuanContent />
+              </Suspense>
             </div>
           </div>
         </div>,
         document.body
       )}
 
-      {mounted && directOrderResult && createPortal(
+      {directOrderResult && createPortal(
         <div
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4"
           onClick={() => setDirectOrderResult(null)}
@@ -420,7 +434,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
         document.body
       )}
 
-      {mounted && showUnblockInfo && createPortal(
+      {showUnblockInfo && createPortal(
         <div
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4"
           onClick={(e) => { if (e.target === e.currentTarget) setShowUnblockInfo(false); }}
@@ -439,6 +453,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
               </div>
               <button
                 onClick={() => setShowUnblockInfo(false)}
+                aria-label="Tutup"
                 className="p-2 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
               >
                 <X size={18} />

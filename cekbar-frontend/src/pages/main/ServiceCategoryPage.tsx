@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
-import { Loader2 } from "lucide-react";
+import { Clock } from "lucide-react";
 import { ServiceOrderPage } from "@/components/service-order/service-order-page";
 import type { Service } from "@/types";
 
@@ -84,50 +84,103 @@ function dbServiceToService(dbSvc: DbService, categorySlug: string): Service {
 export default function ServiceCategoryPage() {
   const { categorySlug } = useParams<{ categorySlug: string }>();
   const [services, setServices] = useState<Service[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedSlug, setLoadedSlug] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
 
   const config = categorySlug ? CATEGORY_CONFIG[categorySlug] : undefined;
+  const loading = Boolean(categorySlug && config && loadedSlug !== categorySlug);
 
   useEffect(() => {
     if (!categorySlug || !config) {
-      setNotFound(true);
-      setLoading(false);
       return;
     }
 
-    setServices([]);
-    setLoading(true);
-    setNotFound(false);
-
+    let cancelled = false;
     async function fetchData() {
       try {
         const res = await fetch(`/api/services?category=${categorySlug}`);
         const data = await res.json();
 
-        if (res.ok && data.services?.length > 0) {
-          const mapped = data.services.map((svc: DbService) =>
-            dbServiceToService(svc, categorySlug!)
-          );
-          setServices(mapped);
-        } else {
-          setNotFound(true);
+        if (!cancelled) {
+          if (res.ok && data.services?.length > 0) {
+            const mapped = data.services.map((svc: DbService) =>
+              dbServiceToService(svc, categorySlug!)
+            );
+            setServices(mapped);
+            setNotFound(false);
+          } else {
+            setServices([]);
+            setNotFound(true);
+          }
         }
       } catch {
-        setNotFound(true);
+        if (!cancelled) {
+          setServices([]);
+          setNotFound(true);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoadedSlug(categorySlug!);
+        }
       }
     }
 
     fetchData();
+    return () => { cancelled = true; };
   }, [categorySlug, config]);
+
+  if (!categorySlug || !config) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20">
+        <p className="text-lg font-semibold text-foreground mb-2">Layanan Tidak Tersedia</p>
+        <p className="text-sm text-muted-foreground">
+          Kategori layanan tidak ditemukan.
+        </p>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center py-20">
-        <Loader2 size={32} className="animate-spin text-muted-foreground mb-3" />
-        <p className="text-sm text-muted-foreground">Memuat layanan...</p>
+      <div className="max-w-6xl mx-auto pb-20">
+        <div className="mb-8">
+          <p className="text-sm text-muted-foreground mb-2">
+            {config.breadcrumb} · Order baru
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight leading-tight">
+            Pilih layanan, masukkan IMEI
+          </h1>
+          {config.bannerInfo && (
+            <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+              <Clock size={14} className="shrink-0" />
+              <span>{config.bannerInfo}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8">
+          <div className="lg:col-span-8 space-y-6">
+            <section>
+              <h2 className="text-sm font-semibold text-foreground mb-3">Pilih Layanan</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="h-[92px] rounded-xl bg-card border border-border p-4 space-y-2">
+                    <div className="h-4 w-3/4 bg-muted rounded animate-skeleton" />
+                    <div className="h-3 w-1/3 bg-muted rounded animate-skeleton" />
+                    <div className="h-4 w-1/2 bg-muted rounded animate-skeleton" />
+                  </div>
+                ))}
+              </div>
+            </section>
+            <section>
+              <h2 className="text-sm font-semibold text-foreground mb-3">Daftar IMEI</h2>
+              <div className="bg-card rounded-xl border border-border p-5 h-[220px] animate-skeleton" />
+            </section>
+          </div>
+          <div className="lg:col-span-4">
+            <div className="rounded-xl border border-border bg-card h-[340px] animate-skeleton" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -145,9 +198,10 @@ export default function ServiceCategoryPage() {
 
   return (
     <ServiceOrderPage
+      key={categorySlug}
       services={services}
-      categorySlug={categorySlug!}
-      categoryLabel={config?.breadcrumb ?? categorySlug!.toUpperCase()}
+      categorySlug={categorySlug}
+      categoryLabel={config.breadcrumb}
     />
   );
 }

@@ -192,7 +192,7 @@ pub async fn process_order_after_payment(
         let service_list = match state.ceirid.fetch_service_list().await {
             Ok(list) => list,
             Err(e) => {
-                let msg = format!("Gagal cek layanan Roamer: {}", e);
+                let msg = format!("Gagal cek Layanan Server: {}", e);
                 sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
                     .bind(&msg[..msg.len().min(255)])
                     .bind(order_id)
@@ -226,7 +226,7 @@ pub async fn process_order_after_payment(
                     .unwrap_or(0.0),
             ),
             None => {
-                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = 'Layanan Roamer sedang tidak tersedia di provider' WHERE order_id = ?")
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = 'Layanan Server sedang tidak tersedia di provider' WHERE order_id = ?")
                     .bind(order_id)
                     .execute(&state.db)
                     .await?;
@@ -253,7 +253,7 @@ pub async fn process_order_after_payment(
                             .first()
                             .and_then(|item| item.get("message").or_else(|| item.get("error")).or_else(|| item.get("status_note")))
                             .and_then(|v| v.as_str())
-                            .unwrap_or("Gagal membuat order Add Roamer di provider");
+                            .unwrap_or("Gagal membuat order Layanan Server di provider");
                         let msg = format!("Gagal: {}", first_err);
                         sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
                             .bind(&msg[..msg.len().min(255)])

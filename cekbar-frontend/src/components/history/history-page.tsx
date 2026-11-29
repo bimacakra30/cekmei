@@ -113,7 +113,7 @@ function DetailModal({
           <div className="border-b border-border pb-3">
             <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
               {isRoamer
-                ? "Detail Add Roamer"
+                ? "Detail Layanan Server"
                 : hasCeirResults
                   ? `Hasil Pengecekan ${getServiceLabel(serviceId)}`
                   : "Detail Pesanan"

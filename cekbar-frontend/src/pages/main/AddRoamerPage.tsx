@@ -6,9 +6,9 @@ export default function RiwayatAddRoamerPage() {
     <Suspense fallback={<div className="flex items-center justify-center py-16 text-sm text-muted-foreground">Memuat...</div>}>
       <RoamerHistoryPage
         category="UNLOCK_IMEI"
-        title="Riwayat Pesanan Roamer"
-        subtitle="Semua pesanan Add Roamer 1/3 Bulan"
-        emptyMessage="Anda belum memiliki riwayat pesanan Roamer."
+        title="Riwayat Layanan Server"
+        subtitle="Semua pesanan Layanan Server 1/3 Bulan"
+        emptyMessage="Anda belum memiliki riwayat pesanan Layanan Server."
       />
     </Suspense>
   );

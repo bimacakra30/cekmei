@@ -20,7 +20,7 @@ const sections = [
       <ul className="space-y-2.5 text-sm text-foreground/90 leading-relaxed">
         <li className="flex items-start gap-2">
           <span className="text-blue-500 mt-0.5 shrink-0">●</span>
-          <span>Pastikan status CEIR adalah <span className="font-semibold text-emerald-600 dark:text-emerald-400">UNKNOWN</span> sebelum melakukan Add Roamer.</span>
+          <span>Pastikan status CEIR adalah <span className="font-semibold text-emerald-600 dark:text-emerald-400">UNKNOWN</span> sebelum melakukan pemesanan Layanan Server.</span>
         </li>
         <li className="flex items-start gap-2">
           <span className="text-amber-500 mt-0.5 shrink-0">●</span>
@@ -32,7 +32,7 @@ const sections = [
         </li>
         <li className="flex items-start gap-2">
           <span className="text-amber-500 mt-0.5 shrink-0">●</span>
-          <span>Wajib melakukan pengecekan status CEIR secara mandiri sebelum melakukan pesanan Add Roamer.</span>
+          <span>Wajib melakukan pengecekan status CEIR secara mandiri sebelum melakukan pesanan Layanan Server.</span>
         </li>
         <li className="flex items-start gap-2">
           <span className="text-red-500 mt-0.5 shrink-0">●</span>
@@ -44,11 +44,11 @@ const sections = [
         </li>
         <li className="flex items-start gap-2">
           <span className="text-amber-500 mt-0.5 shrink-0">●</span>
-          <span>Jika status IMEI masih roamer / aktif jangan input Add Roamer.</span>
+          <span>Jika status IMEI masih roamer / aktif jangan input Layanan Server.</span>
         </li>
         <li className="flex items-start gap-2">
           <span className="text-red-500 mt-0.5 shrink-0">●</span>
-          <span className="font-medium text-red-600 dark:text-red-400">Tidak ada refund jika IMEI yang diinput dalam status masih roamer, jika sinyal hilang / auto remove roamer mengikuti add roamer yang lama/sebelumnya.</span>
+          <span className="font-medium text-red-600 dark:text-red-400">Tidak ada refund jika IMEI yang diinput dalam status masih roamer, jika sinyal hilang / auto remove roamer mengikuti pesanan lama/sebelumnya.</span>
         </li>
       </ul>
     ),
@@ -121,7 +121,7 @@ const sections = [
   },
   {
     icon: Clock,
-    title: "Proses Add Roamer",
+    title: "Proses Layanan Server",
     color: "text-blue-500",
     content: (
       <ul className="space-y-2.5 text-sm text-foreground/90 leading-relaxed">
@@ -135,7 +135,7 @@ const sections = [
         </li>
         <li className="flex items-start gap-2">
           <span className="text-blue-500 mt-0.5 shrink-0">●</span>
-          <span>Add Roamer dikerjakan mulai dari <span className="font-semibold">Jam 10:00</span> Hingga Limit/close.</span>
+          <span>Layanan Server dikerjakan mulai dari <span className="font-semibold">Jam 10:00</span> Hingga Limit/close.</span>
         </li>
         <li className="flex items-start gap-2">
           <span className="text-blue-500 mt-0.5 shrink-0">●</span>
@@ -183,9 +183,9 @@ export function SyaratKetentuanContent() {
           </h2>
         </div>
         <div className="text-sm text-foreground/90 leading-relaxed space-y-2">
-          <p>Jika status IMEI masih <span className="font-semibold text-red-600 dark:text-red-400">roamer / aktif / belum remove roamer</span>, jangan input untuk Add Roamer.</p>
-          <p>Jika tetap memaksa input dalam status roamer/masih aktif, sistem akan <span className="font-semibold">auto remove roamer</span> mengikuti add roamer sebelumnya. <span className="font-semibold text-red-600 dark:text-red-400">Tidak ada refund</span> jika input dalam status roamer/aktif.</p>
-          <p>Pastikan status <span className="font-semibold text-emerald-600 dark:text-emerald-400">UNKNOWN</span> jika ingin Add Roamer 3 bulan.</p>
+          <p>Jika status IMEI masih <span className="font-semibold text-red-600 dark:text-red-400">roamer / aktif / belum remove roamer</span>, jangan input untuk Layanan Server.</p>
+          <p>Jika tetap memaksa input dalam status roamer/masih aktif, sistem akan <span className="font-semibold">auto remove roamer</span> mengikuti pesanan sebelumnya. <span className="font-semibold text-red-600 dark:text-red-400">Tidak ada refund</span> jika input dalam status roamer/aktif.</p>
+          <p>Pastikan status <span className="font-semibold text-emerald-600 dark:text-emerald-400">UNKNOWN</span> jika ingin memesan Layanan Server 3 bulan.</p>
         </div>
       </div>
 

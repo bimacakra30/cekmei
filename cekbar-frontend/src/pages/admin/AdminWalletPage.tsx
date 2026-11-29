@@ -596,7 +596,7 @@ export default function AdminWalletPage() {
               <option value="TOPUP">TOPUP</option>
               <option value="CEIR">CEIR</option>
               <option value="GSM">GSM</option>
-              <option value="ROAMER">ROAMER</option>
+              <option value="ROAMER">Layanan Server</option>
               <option value="ADMIN">ADMIN</option>
             </select>
           </div>

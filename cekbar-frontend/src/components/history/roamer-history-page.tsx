@@ -418,7 +418,7 @@ export function RoamerHistoryPage({ category, title, subtitle, emptyMessage }: R
 
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full">
-                <caption className="sr-only">Riwayat pesanan roamer</caption>
+                <caption className="sr-only">Riwayat pesanan Layanan Server</caption>
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Order ID</th>

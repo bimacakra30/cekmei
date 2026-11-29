@@ -27,7 +27,7 @@ const CATEGORY_BADGE: Record<string, { label: string; style: string }> = {
     style: "bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/20",
   },
   UNLOCK_IMEI: {
-    label: "Add Roamer",
+    label: "Layanan Server",
     style: "bg-violet-500/10 text-violet-700 dark:text-violet-400 border-violet-500/20",
   },
   GSM: {
@@ -197,7 +197,7 @@ export default function WalletHistoryPage() {
             <option value="">Semua Layanan</option>
             <option value="TOPUP">Top Up</option>
             <option value="CEIR">CEIR</option>
-            <option value="UNLOCK_IMEI">Add Roamer</option>
+            <option value="UNLOCK_IMEI">Layanan Server</option>
             <option value="GSM">GSM</option>
             <option value="ADMIN">Admin</option>
           </select>

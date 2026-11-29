@@ -338,7 +338,7 @@ function AdminDetailModal({ order, onClose }: { order: AdminOrder; onClose: () =
               )}
               <DetailRow label="Layanan" value={order.serviceName} />
               {order.roamerMonths && (
-                <DetailRow label="Durasi Roamer" value={`${order.roamerMonths} Bulan`} />
+                <DetailRow label="Durasi Layanan" value={`${order.roamerMonths} Bulan`} />
               )}
               <DetailRow label="Total Bayar" value={formatRupiah(order.totalAmount || order.totalPrice)} className="font-bold text-blue-600 dark:text-blue-400" />
               <div className="flex justify-between gap-4">
@@ -382,7 +382,7 @@ function AdminDetailModal({ order, onClose }: { order: AdminOrder; onClose: () =
           <div className="border-b border-border pb-3">
             <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
               {isRoamer
-                ? "Detail Add Roamer"
+                ? "Detail Layanan Server"
                 : hasCeirResults
                   ? `Hasil Pengecekan ${getServiceLabel(serviceId)}`
                   : "Hasil Pesanan"

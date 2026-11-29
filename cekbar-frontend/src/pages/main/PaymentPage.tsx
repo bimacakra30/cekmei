@@ -55,8 +55,8 @@ export default function PaymentPage() {
   function getHistoryPath(serviceName?: string): string {
     if (!serviceName) return "/riwayat/pesanan-ceir";
     const lower = serviceName.toLowerCase();
-    if (lower.includes("roamer") || lower.includes("unlock") || lower.includes("unblock") || lower.includes("bulan")) {
-      return "/riwayat/add-roamer";
+    if (lower.includes("roamer") || lower.includes("server") || lower.includes("unlock") || lower.includes("unblock") || lower.includes("bulan")) {
+      return "/riwayat/layanan-server";
     }
     if (lower.includes("carrier") || lower.includes("simlock") || lower.includes("apple") || lower.includes("icloud") || lower.includes("gsm")) {
       return "/riwayat/pesanan-gsm";

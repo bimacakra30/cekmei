@@ -33,12 +33,12 @@ type ServiceOrderPageProps = {
 };
 
 function getOrderHistoryPath(categorySlug: string, serviceName?: string): string {
-  if (categorySlug === "unblock-imei") return "/riwayat/add-roamer";
+  if (categorySlug === "unblock-imei") return "/riwayat/layanan-server";
   if (categorySlug === "gsm-service") return "/riwayat/pesanan-gsm";
   if (categorySlug === "cek-imei") return "/riwayat/pesanan-ceir";
   const lower = (serviceName ?? "").toLowerCase();
-  if (lower.includes("roamer") || lower.includes("unlock") || lower.includes("unblock") || lower.includes("bulan")) {
-    return "/riwayat/add-roamer";
+  if (lower.includes("roamer") || lower.includes("server") || lower.includes("unlock") || lower.includes("unblock") || lower.includes("bulan")) {
+    return "/riwayat/layanan-server";
   }
   if (lower.includes("carrier") || lower.includes("simlock") || lower.includes("apple") || lower.includes("icloud") || lower.includes("gsm")) {
     return "/riwayat/pesanan-gsm";
@@ -503,7 +503,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
               <div>
                 <h2 className="text-base font-bold text-foreground">Syarat &amp; Ketentuan</h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {service.name.includes("Roamer") ? "Add Roamer" : service.name}
+                  {service.name.includes("Roamer") || service.name.includes("Server") ? "Layanan Server" : service.name}
                 </p>
               </div>
               <button
@@ -666,7 +666,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 <div>
                   <p className="text-sm font-semibold text-foreground mb-1">Status IMEI Wajib UNKNOWN</p>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Layanan Unblock IMEI / Add Roamer <span className="font-semibold text-red-500">hanya bisa memproses</span> IMEI
+                    Layanan Server / Unblock IMEI <span className="font-semibold text-red-500">hanya bisa memproses</span> IMEI
                     dengan status CEIR <span className="font-semibold text-foreground">UNKNOWN</span>.
                     IMEI dengan status lain (Registered, Blacklisted, dll.) tidak dapat diproses dan{" "}
                     <span className="font-semibold text-red-500">tidak ada refund</span>.

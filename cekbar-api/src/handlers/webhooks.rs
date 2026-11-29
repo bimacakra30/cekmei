@@ -234,8 +234,8 @@ async fn ceir(
         match s {
             "pending" => "Menunggu proses...",
             "processing" => "Pesanan sedang diproses...",
-            "success" => "Add Roamer berhasil",
-            "failed" => "Add Roamer gagal. Hubungi admin untuk pemeriksaan refund.",
+            "success" => "Layanan Server berhasil",
+            "failed" => "Layanan Server gagal. Hubungi admin untuk pemeriksaan refund.",
             _ => "Processing...",
         }
     }

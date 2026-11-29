@@ -30,7 +30,7 @@ export const navigation: NavGroup[] = [
     items: [
       { label: "Riwayat Pesanan CEIR", href: "/riwayat/pesanan-ceir", icon: "History" },
       { label: "Riwayat Pesanan GSM", href: "/riwayat/pesanan-gsm", icon: "History" },
-      { label: "Riwayat Add Roamer", href: "/riwayat/add-roamer", icon: "History" },
+      { label: "Riwayat Layanan Server", href: "/riwayat/layanan-server", icon: "History" },
     ],
   },
 ];
@@ -85,7 +85,7 @@ export function getPageInfo(pathname: string): { title: string; subtitle: string
   }
 
   if (pathname === "/syarat-ketentuan") {
-    return { title: "Syarat & Ketentuan", subtitle: "Aturan dan ketentuan layanan Add Roamer" };
+    return { title: "Syarat & Ketentuan", subtitle: "Aturan dan ketentuan Layanan Server" };
   }
 
   return { title: "Dashboard", subtitle: "Selamat datang kembali!" };
@@ -95,11 +95,12 @@ function getSubtitle(pathname: string): string {
   const subtitles: Record<string, string> = {
     "/dashboard": "Selamat datang kembali!",
     "/layanan/cek-imei": "Periksa status IMEI perangkat Anda di database CEIR",
-    "/layanan/unblock-imei": "Tambahkan IMEI ke sistem Roamer / Unblock IMEI",
+    "/layanan/unblock-imei": "Pemesanan Layanan Server / Unblock IMEI",
     "/layanan/gsm-service": "Layanan GSM seperti cek carrier, iCloud, dsb",
     "/riwayat/pesanan-ceir": "Semua riwayat pesanan layanan CEIR",
     "/riwayat/pesanan-gsm": "Semua riwayat pesanan layanan GSM",
-    "/riwayat/add-roamer": "Semua riwayat pesanan Add Roamer",
+    "/riwayat/layanan-server": "Semua riwayat pesanan Layanan Server",
+    "/riwayat/add-roamer": "Semua riwayat pesanan Layanan Server",
   };
   return subtitles[pathname] || "";
 }

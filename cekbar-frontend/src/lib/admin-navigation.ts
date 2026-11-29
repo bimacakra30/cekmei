@@ -44,7 +44,7 @@ export function getAdminPageInfo(pathname: string): { title: string; subtitle: s
     "/admin": { title: "Admin Dashboard", subtitle: "Ringkasan bisnis & aktivitas sistem" },
     "/admin/layanan": { title: "Kelola Layanan", subtitle: "Sinkronisasi & manajemen layanan dari DHRU API" },
     "/admin/pesanan": { title: "Kelola Pesanan", subtitle: "Semua pesanan dari seluruh pengguna" },
-    "/admin/pesanan-manual": { title: "Pesanan Manual", subtitle: "Order yang perlu diproses manual (Add Roamer / Unblock IMEI)" },
+    "/admin/pesanan-manual": { title: "Pesanan Manual", subtitle: "Order yang perlu diproses manual (Layanan Server / Unblock IMEI)" },
     "/admin/transaksi": { title: "Riwayat Transaksi", subtitle: "Log keuangan & omzet pesanan" },
     "/admin/saldo": { title: "Saldo & Top Up", subtitle: "Monitoring top up QRIS, top up manual admin, dan mutasi saldo" },
     "/admin/users": { title: "Kelola Pengguna", subtitle: "Manajemen akun, role, dan saldo pengguna" },

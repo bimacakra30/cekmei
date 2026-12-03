@@ -18,6 +18,9 @@ export type TopupRecord = {
   confirmedAt: string | null;
   expiresAt: string | null;
   createdAt: string;
+  ownerUsername?: string;
+  ownerEmail?: string;
+  isOwner?: boolean;
 };
 
 export type WalletTransaction = {

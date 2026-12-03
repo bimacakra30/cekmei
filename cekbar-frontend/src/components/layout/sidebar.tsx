@@ -5,7 +5,7 @@ import { CekbarLogo } from "@/components/ui/cekbar-logo";
 import { cn } from "@/lib/utils";
 import { DynamicIcon } from "@/components/ui/dynamic-icon";
 import { useState, useEffect } from "react";
-import { useAuth } from "@/hooks/use-auth";
+import { useAuth, clearAuthCache } from "@/hooks/use-auth";
 import { LogoutModal, useLogoutModal } from "@/components/ui/logout-modal";
 
 type SidebarProps = {
@@ -91,6 +91,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   async function handleLogout() {
     setLoggingOut(true);
     await fetch("/api/auth/logout", { method: "POST" });
+    clearAuthCache();
     navigate("/login");
   }
 

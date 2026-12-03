@@ -30,8 +30,20 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/transactions", get(list_transactions))
 }
 
-fn can_access(user: &CurrentUser, owner_id: i32) -> bool {
-    user.id == owner_id || user.role == UserRole::Admin || user.role == UserRole::Superadmin
+async fn can_access_topup(db: &sqlx::MySqlPool, user: &CurrentUser, owner_id: i32) -> bool {
+    if user.id == owner_id {
+        return true;
+    }
+    if user.role != UserRole::Superadmin {
+        return false;
+    }
+    let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ? LIMIT 1")
+        .bind(user.id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    db_role.map(|(r,)| r == "superadmin").unwrap_or(false)
 }
 
 // ── GET /api/wallet/summary ────────────────────────────────────────────
@@ -264,12 +276,14 @@ async fn get_topup(
     Extension(user): Extension<CurrentUser>,
     Path(topup_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let row: Option<TopupRow> = sqlx::query_as(
-        r#"SELECT topup_id, invoice_number, user_id, method, amount, fee, total_amount,
-                  qris_id, trx_id, qr_image, qris_url, gopay_transaction_id, payer_issuer,
-                  status, note, confirmed_at, expires_at, created_at
-           FROM topups
-           WHERE topup_id = ? LIMIT 1"#,
+    let row: Option<TopupDetailRow> = sqlx::query_as(
+        r#"SELECT t.topup_id, t.invoice_number, t.user_id, t.method, t.amount, t.fee, t.total_amount,
+                  t.qris_id, t.trx_id, t.qr_image, t.qris_url, t.gopay_transaction_id, t.payer_issuer,
+                  t.status, t.note, t.confirmed_at, t.expires_at, t.created_at,
+                  u.username AS owner_username, u.email AS owner_email
+           FROM topups t
+           JOIN users u ON u.id = t.user_id
+           WHERE t.topup_id = ? LIMIT 1"#,
     )
     .bind(&topup_id)
     .fetch_optional(&state.db)
@@ -277,7 +291,7 @@ async fn get_topup(
 
     let mut t = row.ok_or_else(|| AppError::NotFound("Transaksi top up tidak ditemukan".into()))?;
 
-    if !can_access(&user, t.user_id) {
+    if !can_access_topup(&state.db, &user, t.user_id).await {
         return Err(AppError::Forbidden);
     }
 
@@ -293,7 +307,29 @@ async fn get_topup(
         }
     }
 
-    Ok(Json(serialize_topup(&t)))
+    let is_owner = user.id == t.user_id;
+    Ok(Json(json!({
+        "topupId": t.topup_id,
+        "invoiceNumber": t.invoice_number,
+        "method": t.method,
+        "amount": t.amount,
+        "fee": t.fee,
+        "totalAmount": t.total_amount,
+        "status": t.status,
+        "note": t.note,
+        "qrisId": t.qris_id.as_deref().unwrap_or(""),
+        "trxId": t.trx_id.as_deref().unwrap_or(""),
+        "qrImage": t.qr_image.as_deref().unwrap_or(""),
+        "qrisUrl": t.qris_url.as_deref().unwrap_or(""),
+        "gopayTransactionId": t.gopay_transaction_id.as_deref().unwrap_or(""),
+        "payerIssuer": t.payer_issuer.as_deref().unwrap_or(""),
+        "confirmedAt": t.confirmed_at.map(|dt| dt.and_utc().to_rfc3339()),
+        "expiresAt": t.expires_at.map(|dt| dt.and_utc().to_rfc3339()),
+        "createdAt": t.created_at.and_utc().to_rfc3339(),
+        "ownerUsername": t.owner_username,
+        "ownerEmail": t.owner_email,
+        "isOwner": is_owner,
+    })))
 }
 
 // ── GET /api/wallet/topups/{topup_id}/sse ──────────────────────────────
@@ -312,7 +348,7 @@ async fn sse_topup(
 
     let (qris_id, status, owner_id) = row.ok_or_else(|| AppError::NotFound("Not found".into()))?;
 
-    if !can_access(&user, owner_id) {
+    if !can_access_topup(&state.db, &user, owner_id).await {
         return Err(AppError::Forbidden);
     }
 
@@ -375,7 +411,7 @@ async fn sync_topup(
     let (_, qris_id, status, owner_id) =
         row.ok_or_else(|| AppError::NotFound("Transaksi top up tidak ditemukan".into()))?;
 
-    if !can_access(&user, owner_id) {
+    if !can_access_topup(&state.db, &user, owner_id).await {
         return Err(AppError::Forbidden);
     }
 
@@ -581,6 +617,30 @@ async fn list_transactions(
 }
 
 // ── Row types & Serializer ─────────────────────────────────────────────
+
+#[derive(sqlx::FromRow)]
+struct TopupDetailRow {
+    topup_id: String,
+    invoice_number: String,
+    user_id: i32,
+    method: String,
+    amount: i64,
+    fee: i64,
+    total_amount: i64,
+    qris_id: Option<String>,
+    trx_id: Option<String>,
+    qr_image: Option<String>,
+    qris_url: Option<String>,
+    gopay_transaction_id: Option<String>,
+    payer_issuer: Option<String>,
+    status: String,
+    note: Option<String>,
+    confirmed_at: Option<NaiveDateTime>,
+    expires_at: Option<NaiveDateTime>,
+    created_at: NaiveDateTime,
+    owner_username: String,
+    owner_email: String,
+}
 
 #[derive(sqlx::FromRow)]
 struct TopupRow {

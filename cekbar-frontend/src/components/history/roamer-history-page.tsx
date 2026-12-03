@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { formatRupiah, formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
-import { statusConfig } from "@/lib/status-config";
+import { statusConfig, getStatusNoteStyle } from "@/lib/status-config";
 import { useOrderHistory } from "@/hooks/use-order-history";
 import { Link } from "react-router-dom";
 type OrderResult = {
@@ -102,6 +102,8 @@ function DetailModal({
 
   const sc = statusConfig[currentOrder.status] ?? statusConfig.PENDING;
   const StatusIcon = sc.icon;
+  const noteTheme = getStatusNoteStyle(currentOrder.status);
+  const NoteIcon = noteTheme.icon;
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4" role="dialog" aria-modal="true" onClick={onClose}>
@@ -143,11 +145,22 @@ function DetailModal({
           </div>
 
           {currentOrder.statusNote && (
-            <div className="flex gap-3 p-3.5 bg-amber-500/5 border border-amber-500/15 rounded-lg">
-              <AlertCircle size={16} className="text-amber-500 shrink-0 mt-0.5" />
+            <div className={cn("flex gap-3 p-3.5 border rounded-xl", noteTheme.box)}>
+              <NoteIcon
+                size={16}
+                className={cn(
+                  "shrink-0 mt-0.5",
+                  noteTheme.iconClass,
+                  currentOrder.status === "PROCESSING" && "animate-spin"
+                )}
+              />
               <div>
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-0.5">Catatan</p>
-                <p className="text-sm text-foreground leading-relaxed">{currentOrder.statusNote}</p>
+                <p className={cn("text-[10px] font-bold uppercase tracking-wider mb-0.5", noteTheme.labelClass)}>
+                  Catatan
+                </p>
+                <p className={cn("text-sm leading-relaxed font-medium", noteTheme.textClass)}>
+                  {currentOrder.statusNote}
+                </p>
               </div>
             </div>
           )}

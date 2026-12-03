@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { formatDate, formatRupiah } from "@/lib/utils";
+import { useAuth } from "@/hooks/use-auth";
 import {
   Wallet,
   Search,
@@ -102,6 +103,8 @@ const TX_TYPE_LABEL: Record<string, { label: string; cls: string }> = {
 };
 
 export default function AdminWalletPage() {
+  const { user } = useAuth();
+  const isSuperadmin = user?.role === "superadmin";
   const [activeTab, setActiveTab] = useState<"topups" | "transactions">("topups");
 
   const [summary, setSummary] = useState({
@@ -413,10 +416,10 @@ export default function AdminWalletPage() {
                         </p>
                       )}
 
-                      {t.status === "LUNAS" && (
+                      {t.status === "LUNAS" && isSuperadmin && (
                         <div className="pt-1">
                           <Link
-                            to={`/saldo/invoice/${t.topupId}`}
+                            to={`/admin/saldo/invoice/${t.topupId}`}
                             className="inline-flex items-center gap-1 text-xs font-medium text-brand-primary hover:underline"
                           >
                             <FileText size={12} />
@@ -497,9 +500,9 @@ export default function AdminWalletPage() {
                               {formatDate(t.confirmedAt ?? t.createdAt)}
                             </td>
                             <td className="px-4 py-3 text-center">
-                              {t.status === "LUNAS" ? (
+                              {t.status === "LUNAS" && isSuperadmin ? (
                                 <Link
-                                  to={`/saldo/invoice/${t.topupId}`}
+                                  to={`/admin/saldo/invoice/${t.topupId}`}
                                   aria-label={`Lihat invoice ${t.invoiceNumber}`}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-brand-primary hover:bg-brand-primary/10 transition-colors"
                                 >
@@ -507,7 +510,12 @@ export default function AdminWalletPage() {
                                   Invoice
                                 </Link>
                               ) : (
-                                <span className="text-xs text-muted-foreground">—</span>
+                                <span
+                                  className="text-xs text-muted-foreground"
+                                  title={t.status === "LUNAS" && !isSuperadmin ? "Invoice hanya dapat dibuka oleh Superadmin" : undefined}
+                                >
+                                  —
+                                </span>
                               )}
                             </td>
                           </tr>

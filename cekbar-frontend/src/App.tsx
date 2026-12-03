@@ -100,8 +100,10 @@ export default function App() {
           <Route path="pesanan-manual" element={<AdminManualOrderPage />} />
           <Route path="transaksi" element={<AdminTransactionsPage />} />
           <Route path="saldo" element={<AdminWalletPage />} />
+          <Route path="saldo/invoice/:topupId" element={<TopUpInvoicePage adminMode />} />
           <Route path="users" element={<AdminUsersPage />} />
           <Route path="pengaturan" element={<AdminSettingsPage />} />
+          <Route path="profil" element={<ProfilePage />} />
         </Route>
 
         <Route path="*" element={<NotFoundPage />} />

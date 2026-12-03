@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { CekbarLogo, CekbarIcon } from "@/components/ui/cekbar-logo";
 import { useRedirectIfLoggedIn } from "@/hooks/use-redirect-if-logged-in";
+import { refreshAuth } from "@/hooks/use-auth";
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -42,6 +43,8 @@ export default function LoginPage() {
         setError(data.error || `Error ${res.status}`);
         return;
       }
+
+      await refreshAuth();
 
       if (data.user?.role === "admin" || data.user?.role === "superadmin") {
         navigate("/admin");

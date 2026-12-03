@@ -12,16 +12,22 @@ import {
 } from "lucide-react";
 import { formatDate, formatRupiah } from "@/lib/utils";
 import { getTopupDetail, type TopupRecord } from "@/lib/services";
+import { useAuth } from "@/hooks/use-auth";
 
-export default function TopUpInvoicePage() {
+export default function TopUpInvoicePage({ adminMode = false }: { adminMode?: boolean }) {
   const { topupId } = useParams<{ topupId: string }>();
   const navigate = useNavigate();
+  const { user, loading: authLoading } = useAuth();
   const [topup, setTopup] = useState<TopupRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const fallbackPath = adminMode ? "/admin/saldo" : "/riwayat/topup";
+  const fallbackLabel = adminMode ? "Kembali ke Saldo & Top Up" : "Kembali ke Riwayat Top Up";
+  const adminForbidden = adminMode && !authLoading && user?.role !== "superadmin";
+
   useEffect(() => {
-    if (!topupId) return;
+    if (!topupId || authLoading || adminForbidden) return;
     let cancelled = false;
     getTopupDetail(topupId)
       .then((data) => {
@@ -41,9 +47,9 @@ export default function TopUpInvoicePage() {
     return () => {
       cancelled = true;
     };
-  }, [topupId]);
+  }, [topupId, authLoading, adminForbidden]);
 
-  if (loading) {
+  if (authLoading || (!adminForbidden && loading)) {
     return (
       <div className="max-w-lg mx-auto py-20 flex flex-col items-center gap-3">
         <Loader2 size={28} className="animate-spin text-brand-primary" />
@@ -52,17 +58,20 @@ export default function TopUpInvoicePage() {
     );
   }
 
-  if (error || !topup) {
+  if (adminForbidden || error || !topup) {
+    const displayError = adminForbidden
+      ? "Akses ditolak. Invoice hanya dapat dibuka oleh pemilik akun atau Superadmin."
+      : error ?? "Invoice tidak ditemukan";
     return (
       <div className="max-w-lg mx-auto py-16 text-center space-y-4">
         <XCircle size={40} className="mx-auto text-red-600 dark:text-red-400" />
-        <p className="text-base font-bold text-foreground">{error ?? "Invoice tidak ditemukan"}</p>
+        <p className="text-base font-bold text-foreground">{displayError}</p>
         <Link
-          to="/riwayat/topup"
+          to={fallbackPath}
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-border text-sm font-semibold text-foreground hover:bg-muted"
         >
           <ArrowLeft size={14} />
-          Kembali ke Riwayat Top Up
+          {fallbackLabel}
         </Link>
       </div>
     );
@@ -74,7 +83,7 @@ export default function TopUpInvoicePage() {
       <div className="flex items-center gap-2.5 print:hidden">
         <button
           type="button"
-          onClick={() => navigate(-1)}
+          onClick={() => (adminMode ? navigate("/admin/saldo") : navigate(-1))}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-card border border-border text-xs font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
         >
           <ArrowLeft size={14} />
@@ -131,6 +140,15 @@ export default function TopUpInvoicePage() {
             </div>
 
             <div className="space-y-2.5 text-xs">
+              {(adminMode || topup.isOwner === false) && topup.ownerUsername && (
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">Pemilik Akun</span>
+                  <span className="font-semibold text-foreground text-right">
+                    @{topup.ownerUsername}
+                    {topup.ownerEmail ? ` (${topup.ownerEmail})` : ""}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-4">
                 <span className="text-muted-foreground">Nomor Invoice</span>
                 <span className="font-mono font-semibold text-foreground">{topup.invoiceNumber}</span>
@@ -200,7 +218,12 @@ export default function TopUpInvoicePage() {
               <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-400" />
               <p>
                 Pembayaran telah <strong>berhasil dikonfirmasi</strong>. Saldo sebesar{" "}
-                <strong>{formatRupiah(topup.amount)}</strong> sudah ditambahkan ke akun Anda.
+                <strong>{formatRupiah(topup.amount)}</strong> sudah ditambahkan ke{" "}
+                {topup.isOwner === false && topup.ownerUsername ? (
+                  <>akun <strong>@{topup.ownerUsername}</strong>.</>
+                ) : (
+                  "akun Anda."
+                )}
               </p>
             </div>
           ) : topup.status === "MENUNGGU" ? (

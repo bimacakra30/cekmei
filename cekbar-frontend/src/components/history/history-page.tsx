@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Search, ChevronLeft, ChevronRight, Loader2, ExternalLink, X, Eye, AlertCircle, Download, Share2 } from "lucide-react";
+import { Search, ChevronLeft, ChevronRight, Loader2, ExternalLink, X, Eye, Download, Share2 } from "lucide-react";
 import { formatRupiah, formatDate } from "@/lib/utils";
-import { statusConfig } from "@/lib/status-config";
+import { statusConfig, getStatusNoteStyle } from "@/lib/status-config";
 import { CeirResultRenderer } from "./ceir-result-renderer";
 import { CeirResultsData, OrderResult, isCeirResults, getServiceLabel, StatusCatatan } from "@/lib/ceir-helpers";
 import { downloadImeiCertificatePng, shareImeiCertificatePng } from "@/lib/imei-certificate";
@@ -240,22 +240,27 @@ function DetailModal({
             </div>
           )}
 
-          {currentOrder.status === "FAILED" && currentOrder.statusNote && (
-            <div className="rounded-xl px-4 py-3 border-l-4 bg-red-50 dark:bg-red-950/20 border-red-400">
-              <p className="text-sm font-semibold text-red-700 dark:text-red-300 mb-1">Gagal:</p>
-              <p className="text-sm text-red-600 dark:text-red-400">{currentOrder.statusNote}</p>
-            </div>
-          )}
-
-          {currentOrder.status !== "FAILED" && !isRoamer && currentOrder.statusNote && (
-            <div className="flex gap-3 p-3.5 bg-amber-500/5 border border-amber-500/15 rounded-lg">
-              <AlertCircle size={16} className="text-amber-500 shrink-0 mt-0.5" />
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-0.5">Catatan</p>
-                <p className="text-sm text-foreground leading-relaxed">{currentOrder.statusNote}</p>
+          {!isRoamer && currentOrder.statusNote && (() => {
+            const noteTheme = getStatusNoteStyle(currentOrder.status);
+            const NoteIcon = noteTheme.icon;
+            const noteTitle = currentOrder.status === "FAILED" ? "Gagal" : "Catatan";
+            return (
+              <div className={`flex gap-3 p-3.5 border rounded-xl ${noteTheme.box}`}>
+                <NoteIcon
+                  size={16}
+                  className={`shrink-0 mt-0.5 ${noteTheme.iconClass} ${currentOrder.status === "PROCESSING" ? "animate-spin" : ""}`}
+                />
+                <div>
+                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-0.5 ${noteTheme.labelClass}`}>
+                    {noteTitle}
+                  </p>
+                  <p className={`text-sm leading-relaxed font-medium ${noteTheme.textClass}`}>
+                    {currentOrder.statusNote}
+                  </p>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
 
         <div className="shrink-0 border-t border-border px-4 sm:px-6 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-2.5">

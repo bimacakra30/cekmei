@@ -49,7 +49,12 @@ export function getAdminPageInfo(pathname: string): { title: string; subtitle: s
     "/admin/saldo": { title: "Saldo & Top Up", subtitle: "Monitoring top up QRIS, top up manual admin, dan mutasi saldo" },
     "/admin/users": { title: "Kelola Pengguna", subtitle: "Manajemen akun, role, dan saldo pengguna" },
     "/admin/pengaturan": { title: "Pengaturan", subtitle: "Konfigurasi keamanan sistem" },
+    "/admin/profil": { title: "Profil Saya", subtitle: "Kelola informasi akun dan password" },
   };
+
+  if (pathname.startsWith("/admin/saldo/invoice/")) {
+    return { title: "Invoice Top Up", subtitle: "Detail bukti pembayaran saldo pengguna" };
+  }
 
   return pages[pathname] || { title: "Admin", subtitle: "" };
 }

@@ -14,7 +14,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         onToggleCollapse={() => {}}
       />
 
-      <div className="min-h-screen flex flex-col lg:ml-[250px]">
+      <div className="min-h-screen flex flex-col lg:ml-[250px] print:ml-0">
         <AdminTopbar
           onMenuClick={() => setSidebarOpen(true)}
           showMenuOnDesktop={false}

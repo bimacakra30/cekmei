@@ -6,7 +6,7 @@ import { CekbarLogo } from "@/components/ui/cekbar-logo";
 import { cn } from "@/lib/utils";
 import { adminNavigation } from "@/lib/admin-navigation";
 import { DynamicIcon } from "@/components/ui/dynamic-icon";
-import { useAuth } from "@/hooks/use-auth";
+import { useAuth, clearAuthCache } from "@/hooks/use-auth";
 import { LogoutModal, useLogoutModal } from "@/components/ui/logout-modal";
 
 type AdminSidebarProps = {
@@ -29,6 +29,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
   async function handleLogout() {
     setLoggingOut(true);
     await fetch("/api/auth/logout", { method: "POST" });
+    clearAuthCache();
     navigate("/login");
   }
 
@@ -52,7 +53,7 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
 
       <aside
         className={cn(
-          "fixed top-0 left-0 h-dvh z-50 flex flex-col w-[250px]",
+          "fixed top-0 left-0 h-dvh z-50 flex flex-col w-[250px] print:hidden",
           "transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]",
           isOpen ? "translate-x-0" : "-translate-x-full",
           "lg:translate-x-0 lg:z-30",
@@ -153,11 +154,11 @@ export function AdminSidebar({ isOpen, onClose }: AdminSidebarProps) {
               </div>
             </div>
           )}
-          <Link to="/profil"
+          <Link to="/admin/profil"
             onClick={onClose}
             className={cn(
               "flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-all duration-200",
-              pathname === "/profil"
+              pathname === "/admin/profil"
                 ? "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/10"
                 : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
             )}

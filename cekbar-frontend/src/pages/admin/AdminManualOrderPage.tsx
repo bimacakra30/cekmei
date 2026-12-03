@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { formatRupiah, formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
-import { statusConfig } from "@/lib/status-config";
+import { statusConfig, getStatusNoteStyle } from "@/lib/status-config";
 import { WarrantyCell, OrderWarrantySection } from "@/components/admin/warranty-panel";
 
 type ManualOrder = {
@@ -630,12 +630,28 @@ function ManualDetailModal({
             </div>
           </div>
 
-          {order.statusNote && (
-            <div className="rounded-xl px-4 py-3 border-l-4 bg-amber-50 dark:bg-amber-950/20 border-amber-400">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60 mb-1">Status Note</p>
-              <p className="text-sm text-foreground">{order.statusNote}</p>
-            </div>
-          )}
+          {order.statusNote && (() => {
+            const noteTheme = getStatusNoteStyle(order.orderStatus);
+            const NoteIcon = noteTheme.icon;
+            return (
+              <div className={cn("flex gap-3 rounded-xl px-4 py-3 border", noteTheme.box)}>
+                <NoteIcon
+                  size={16}
+                  className={cn(
+                    "shrink-0 mt-0.5",
+                    noteTheme.iconClass,
+                    order.orderStatus === "PROCESSING" && "animate-spin"
+                  )}
+                />
+                <div>
+                  <p className={cn("text-[10px] font-bold uppercase tracking-widest mb-0.5", noteTheme.labelClass)}>
+                    Status Note
+                  </p>
+                  <p className={cn("text-sm font-medium", noteTheme.textClass)}>{order.statusNote}</p>
+                </div>
+              </div>
+            );
+          })()}
 
           {(canProcess || canComplete || canFail) && (
             <div className="space-y-3">

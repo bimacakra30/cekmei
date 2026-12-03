@@ -101,50 +101,106 @@ type HistoryItem = {
 function HistoryResult({ result }: { result: unknown }) {
   const data = result as HistoryItem[];
 
+  const formatVal = (v?: string | null) => (!v || v === "----" ? "—" : v);
+  const actionStyle = (action?: string) => {
+    if (action === "add_roamer") {
+      return "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/20";
+    }
+    if (action === "remove_roamer") {
+      return "text-red-700 dark:text-red-400 bg-red-500/10 border-red-500/20";
+    }
+    return "text-muted-foreground bg-muted/60 border-border";
+  };
+
   return (
     <div className="space-y-3">
       {data.map((item, idx) => (
-        <div key={idx} className="bg-card border border-border rounded-lg overflow-hidden">
-          <div className="px-3 py-2 bg-muted/30 border-b border-border">
-            <span className="text-[11px] font-mono font-medium text-foreground">IMEI: {item.imei}</span>
+        <div key={idx} className="bg-card border border-border rounded-xl overflow-hidden">
+          <div className="px-3.5 py-2.5 bg-muted/30 border-b border-border flex items-center justify-between gap-2">
+            <span className="text-xs font-mono font-semibold text-foreground truncate">IMEI: {item.imei}</span>
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-background border border-border text-muted-foreground shrink-0">
+              {item.history?.length ?? 0} riwayat
+            </span>
           </div>
+
           {item.history && item.history.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-[11px]">
-                <thead>
-                  <tr className="border-b border-border bg-muted/20">
-                    <th className="text-left px-3 py-1.5 text-muted-foreground font-semibold">No</th>
-                    <th className="text-left px-3 py-1.5 text-muted-foreground font-semibold">Tanggal</th>
-                    <th className="text-left px-3 py-1.5 text-muted-foreground font-semibold">IMEI</th>
-                    <th className="text-left px-3 py-1.5 text-muted-foreground font-semibold">IMSI</th>
-                    <th className="text-left px-3 py-1.5 text-muted-foreground font-semibold">Action</th>
-                    <th className="text-left px-3 py-1.5 text-muted-foreground font-semibold">Note</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {item.history.map((h, hi) => (
-                    <tr key={hi} className="border-b border-border/50 last:border-0">
-                      <td className="px-3 py-1.5 text-muted-foreground">{h.no}</td>
-                      <td className="px-3 py-1.5 text-foreground font-mono">{h.date}</td>
-                      <td className="px-3 py-1.5 text-muted-foreground font-mono">{h.imei === "----" ? "—" : h.imei}</td>
-                      <td className="px-3 py-1.5 text-muted-foreground font-mono">{h.imsi === "----" ? "—" : h.imsi}</td>
-                      <td className="px-3 py-1.5">
-                        <span className={`font-medium ${
-                          h.action === "add_roamer" ? "text-emerald-600 dark:text-emerald-400"
-                          : h.action === "remove_roamer" ? "text-red-500"
-                          : "text-muted-foreground"
-                        }`}>
-                          {h.action === "----" ? "—" : h.action}
+            <>
+              {/* Mobile single-view cards (no horizontal scroll) */}
+              <div className="sm:hidden divide-y divide-border">
+                {item.history.map((h, hi) => (
+                  <div key={hi} className="p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-md bg-muted text-[10px] font-bold text-muted-foreground shrink-0">
+                          #{h.no}
                         </span>
-                      </td>
-                      <td className="px-3 py-1.5 text-muted-foreground">{h.note === "----" ? "—" : h.note}</td>
+                        <span className="text-[11px] font-mono font-medium text-foreground truncate">
+                          {h.date}
+                        </span>
+                      </div>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 ${actionStyle(h.action)}`}
+                      >
+                        {formatVal(h.action)}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-muted/25 rounded-lg px-2.5 py-2">
+                      <div className="min-w-0">
+                        <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">IMEI</span>
+                        <span className="font-mono text-foreground break-all">{formatVal(h.imei)}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">IMSI</span>
+                        <span className="font-mono text-foreground break-all">{formatVal(h.imsi)}</span>
+                      </div>
+                      <div className="col-span-2 pt-1 border-t border-border/60">
+                        <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Note</span>
+                        <span className="text-foreground break-words">{formatVal(h.note)}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop table */}
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <thead>
+                    <tr className="border-b border-border bg-muted/20">
+                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">No</th>
+                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">Tanggal</th>
+                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">IMEI</th>
+                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">IMSI</th>
+                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">Action</th>
+                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">Note</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {item.history.map((h, hi) => (
+                      <tr key={hi} className="border-b border-border/50 last:border-0">
+                        <td className="px-3 py-2 text-muted-foreground">{h.no}</td>
+                        <td className="px-3 py-2 text-foreground font-mono whitespace-nowrap">{h.date}</td>
+                        <td className="px-3 py-2 text-muted-foreground font-mono">{formatVal(h.imei)}</td>
+                        <td className="px-3 py-2 text-muted-foreground font-mono">{formatVal(h.imsi)}</td>
+                        <td className="px-3 py-2">
+                          <span className={`font-medium ${
+                            h.action === "add_roamer" ? "text-emerald-600 dark:text-emerald-400"
+                            : h.action === "remove_roamer" ? "text-red-500"
+                            : "text-muted-foreground"
+                          }`}>
+                            {formatVal(h.action)}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-muted-foreground">{formatVal(h.note)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
-            <p className="px-3 py-2 text-[11px] text-muted-foreground">Tidak ada riwayat</p>
+            <p className="px-3.5 py-3 text-xs text-muted-foreground">Tidak ada riwayat tercatat</p>
           )}
         </div>
       ))}

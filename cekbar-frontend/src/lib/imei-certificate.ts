@@ -11,11 +11,23 @@ export type CertificateOrderInput = {
   results: OrderResult[] | CeirResultsData | null;
 };
 
+type HistoryTableRow = {
+  no: number;
+  date: string;
+  imsi: string;
+  action: string;
+  note: string;
+};
+
 type ParsedRow = {
   imei: string;
   badgeText: string;
   tone: "emerald" | "red" | "amber" | "slate";
   sublines: string[];
+  historyTable?: {
+    rows: HistoryTableRow[];
+    overflowCount: number;
+  };
 };
 
 const TONE_PALETTE: Record<ParsedRow["tone"], { bg: string; text: string; border: string }> = {
@@ -93,26 +105,28 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
         });
       }
     } else if (sid === 31 && Array.isArray(res)) {
-      type HistoryEntry = { no: number; date: string; action: string; note: string };
+      type HistoryEntry = { no: number; date: string; imsi?: string; action: string; note: string };
       type HistoryItem = { imei: string; history?: HistoryEntry[] };
+      const cleanVal = (v?: string | null) => (!v || v === "----" ? "—" : v.trim());
+      const MAX_HISTORY_ROWS = 10;
       for (const item of res as HistoryItem[]) {
         const entries = item.history ?? [];
-        const sublines =
-          entries.length > 0
-            ? entries.slice(0, 6).map((h) => {
-                const act = h.action === "----" ? "-" : h.action;
-                const note = h.note && h.note !== "----" ? ` · ${h.note}` : "";
-                return `${h.no}. ${h.date} · ${act}${note}`;
-              })
-            : ["Tidak ada riwayat tercatat"];
-        if (entries.length > 6) {
-          sublines.push(`... (+${entries.length - 6} riwayat lainnya)`);
-        }
+        const visibleRows: HistoryTableRow[] = entries.slice(0, MAX_HISTORY_ROWS).map((h) => ({
+          no: h.no,
+          date: cleanVal(h.date),
+          imsi: cleanVal(h.imsi),
+          action: cleanVal(h.action),
+          note: cleanVal(h.note),
+        }));
         rows.push({
           imei: item.imei,
           badgeText: entries.length > 0 ? `${entries.length} RIWAYAT` : "BERSIH",
           tone: entries.length > 0 ? "slate" : "emerald",
-          sublines,
+          sublines: [],
+          historyTable: {
+            rows: visibleRows,
+            overflowCount: Math.max(0, entries.length - MAX_HISTORY_ROWS),
+          },
         });
       }
     }
@@ -243,8 +257,78 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
   const infoBoxH = 122;
   const footerH = 132;
 
+  // Measure exact height for each IMEI row (including wrapped notes for History CEIR tables)
+  const measureCanvas = document.createElement("canvas");
+  const measureCtx = measureCanvas.getContext("2d");
+  const tableW = contentW - 50; // 706px inside 756px content box
+  const colNoW = 48;
+  const colDateW = 228;
+  const colActionW = 164;
+  const colNoteW = tableW - colNoW - colDateW - colActionW; // 266px
+  const tableHeaderH = 42;
+
+  const wrapCellLines = (text: string, maxW: number, maxLines = 2): string[] => {
+    if (!measureCtx) return [text];
+    measureCtx.font = "500 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+    const words = text.split(/\s+/);
+    const lines: string[] = [];
+    let current = "";
+    for (let i = 0; i < words.length; i++) {
+      const candidate = current ? `${current} ${words[i]}` : words[i];
+      if (measureCtx.measureText(candidate).width > maxW && current) {
+        lines.push(current);
+        if (lines.length >= maxLines - 1) {
+          const rest = words.slice(i).join(" ");
+          lines.push(truncateText(measureCtx, rest, maxW));
+          return lines;
+        }
+        current = words[i];
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) lines.push(current);
+    return lines.length > 0 ? lines : ["—"];
+  };
+
+  type MeasuredHistoryTable = {
+    rowHeights: number[];
+    noteLines: string[][];
+    totalTableH: number;
+  };
+
+  const measuredTables: (MeasuredHistoryTable | null)[] = rows.map((r) => {
+    if (!r.historyTable) return null;
+    if (r.historyTable.rows.length === 0) {
+      return {
+        rowHeights: [],
+        noteLines: [],
+        totalTableH: tableHeaderH + 48,
+      };
+    }
+    const noteLines = r.historyTable.rows.map((h) => {
+      const displayNote =
+        h.imsi !== "—"
+          ? h.note === "—"
+            ? `IMSI: ${h.imsi}`
+            : `${h.note} · IMSI: ${h.imsi}`
+          : h.note;
+      return wrapCellLines(displayNote, colNoteW - 22, 2);
+    });
+    const hRowHeights = noteLines.map((lines) => (lines.length > 1 ? 66 : 48));
+    const overflowH = r.historyTable.overflowCount > 0 ? 40 : 0;
+    const totalTableH = tableHeaderH + hRowHeights.reduce((a, b) => a + b, 0) + overflowH;
+    return { rowHeights: hRowHeights, noteLines, totalTableH };
+  });
+
   // Dynamic per-IMEI row height (generous portrait typography)
-  const rowHeights = rows.map((r) => 136 + (r.sublines.length > 0 ? r.sublines.length * 34 + 26 : 0));
+  const rowHeights = rows.map((r, idx) => {
+    const mt = measuredTables[idx];
+    if (mt) {
+      return 134 + mt.totalTableH + 24;
+    }
+    return 136 + (r.sublines.length > 0 ? r.sublines.length * 34 + 26 : 0);
+  });
   const rowsGap = 18;
   const rowsSectionH =
     32 + // top padding
@@ -469,8 +553,148 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
     ctx.font = "700 38px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     ctx.fillText(truncateText(ctx, r.imei, contentW - 56), contentX + 28, curY + 74);
 
-    // Optional sublines
-    if (r.sublines.length > 0) {
+    // Structured History CEIR table or optional sublines
+    const mt = measuredTables[i];
+    if (r.historyTable && mt) {
+      const tableX = contentX + 26;
+      const tableY = curY + 132;
+      const tableH = mt.totalTableH;
+
+      ctx.save();
+      drawRoundedRect(ctx, tableX, tableY, tableW, tableH, 12);
+      ctx.clip();
+
+      // Table background
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(tableX, tableY, tableW, tableH);
+
+      // Header row background
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fillRect(tableX, tableY, tableW, tableHeaderH);
+
+      // Header bottom divider
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(tableX, tableY + tableHeaderH);
+      ctx.lineTo(tableX + tableW, tableY + tableHeaderH);
+      ctx.stroke();
+
+      // Header labels
+      ctx.fillStyle = "#64748B";
+      ctx.font = "700 13px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      ctx.textBaseline = "middle";
+      const headerMidY = tableY + tableHeaderH / 2;
+
+      ctx.textAlign = "center";
+      ctx.fillText("NO", tableX + colNoW / 2, headerMidY);
+      ctx.textAlign = "left";
+      ctx.fillText("TANGGAL", tableX + colNoW + 10, headerMidY);
+      ctx.fillText("ACTION", tableX + colNoW + colDateW + 10, headerMidY);
+      ctx.fillText("NOTE", tableX + colNoW + colDateW + colActionW + 10, headerMidY);
+
+      if (r.historyTable.rows.length === 0) {
+        ctx.fillStyle = "#64748B";
+        ctx.font = "500 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Tidak ada riwayat tercatat", tableX + tableW / 2, tableY + tableHeaderH + 24);
+      } else {
+        let rowY = tableY + tableHeaderH;
+        r.historyTable.rows.forEach((h, hIdx) => {
+          const hRowH = mt.rowHeights[hIdx];
+          const lines = mt.noteLines[hIdx];
+
+          if (hIdx % 2 === 1) {
+            ctx.fillStyle = "#FAFCFF";
+            ctx.fillRect(tableX, rowY, tableW, hRowH);
+          }
+
+          if (hIdx > 0) {
+            ctx.strokeStyle = "#F1F5F9";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(tableX, rowY);
+            ctx.lineTo(tableX + tableW, rowY);
+            ctx.stroke();
+          }
+
+          const rowMidY = rowY + hRowH / 2;
+
+          // NO
+          ctx.fillStyle = "#64748B";
+          ctx.font = "600 16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(h.no), tableX + colNoW / 2, rowMidY);
+
+          // TANGGAL
+          ctx.fillStyle = "#0F172A";
+          ctx.font = "500 15px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+          ctx.textAlign = "left";
+          ctx.fillText(truncateText(ctx, h.date, colDateW - 18), tableX + colNoW + 10, rowMidY);
+
+          // ACTION
+          const actColor =
+            h.action === "add_roamer"
+              ? "#047857"
+              : h.action === "remove_roamer"
+              ? "#B91C1C"
+              : "#64748B";
+          ctx.fillStyle = actColor;
+          ctx.font = h.action === "—"
+            ? "500 15px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            : "700 15px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+          ctx.fillText(truncateText(ctx, h.action, colActionW - 16), tableX + colNoW + colDateW + 10, rowMidY);
+
+          // NOTE (1 or 2 lines vertically centered)
+          ctx.fillStyle = h.note === "—" && h.imsi === "—" ? "#64748B" : "#334155";
+          ctx.font = "500 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+          ctx.textAlign = "left";
+          if (lines.length === 1) {
+            ctx.textBaseline = "middle";
+            ctx.fillText(lines[0], tableX + colNoW + colDateW + colActionW + 10, rowMidY);
+          } else {
+            ctx.textBaseline = "top";
+            const blockStartY = rowY + (hRowH - lines.length * 22) / 2;
+            lines.forEach((ln, li) => {
+              ctx.fillText(ln, tableX + colNoW + colDateW + colActionW + 10, blockStartY + li * 22);
+            });
+          }
+
+          rowY += hRowH;
+        });
+
+        if (r.historyTable.overflowCount > 0) {
+          ctx.strokeStyle = "#F1F5F9";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(tableX, rowY);
+          ctx.lineTo(tableX + tableW, rowY);
+          ctx.stroke();
+
+          ctx.fillStyle = "#F8FAFC";
+          ctx.fillRect(tableX, rowY, tableW, 40);
+          ctx.fillStyle = "#64748B";
+          ctx.font = "600 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(
+            `+ ${r.historyTable.overflowCount} riwayat lainnya`,
+            tableX + tableW / 2,
+            rowY + 20
+          );
+        }
+      }
+
+      ctx.restore();
+
+      // Table outer crisp border
+      drawRoundedRect(ctx, tableX, tableY, tableW, tableH, 12);
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (r.sublines.length > 0) {
       ctx.strokeStyle = "#F1F5F9";
       ctx.lineWidth = 2;
       ctx.beginPath();

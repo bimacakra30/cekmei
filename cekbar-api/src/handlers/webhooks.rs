@@ -288,7 +288,7 @@ async fn ceir(
         "refunded_amount": d.get("refunded_amount"),
     });
 
-    let completed = if status_val == "success" { "NOW()" } else { "NULL" };
+    let completed = if status_val == "success" { "UTC_TIMESTAMP()" } else { "NULL" };
 
     sqlx::query(&format!(
         "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), results = ?, completed_at = {} WHERE order_id = ?",
@@ -301,6 +301,10 @@ async fn ceir(
     .bind(&local_order_id)
     .execute(&state.db)
     .await?;
+
+    if db_status == "SUCCESS" {
+        let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &local_order_id).await;
+    }
 
     tracing::info!("CEIR webhook: order {} updated to {} — {}", local_order_id, db_status, status_note);
 
@@ -481,6 +485,8 @@ async fn telegram_webhook(
             .bind(&oid)
             .execute(&state.db)
             .await?;
+
+            let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &oid).await;
 
             state.broadcast_order_by_id(&oid, false).await;
 

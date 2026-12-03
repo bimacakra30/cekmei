@@ -30,6 +30,7 @@ interface ServiceRow {
   buy_price: number;
   sell_price: number;
   reseller_price: number | null;
+  warranty_days: number;
   time_info: string;
   info: string;
   is_active: number;
@@ -51,6 +52,7 @@ const EMPTY_FORM = {
   buy_price: "",
   sell_price: "",
   reseller_price: "",
+  warranty_days: "0",
   time_info: "",
   info: "",
   is_active: true,
@@ -68,6 +70,8 @@ export default function AdminLayananPage() {
   const [editSellPrice, setEditSellPrice] = useState("");
   const [editingResellerId, setEditingResellerId] = useState<number | null>(null);
   const [editResellerPrice, setEditResellerPrice] = useState("");
+  const [editingWarrantyId, setEditingWarrantyId] = useState<number | null>(null);
+  const [editWarrantyDays, setEditWarrantyDays] = useState("");
   const [savingId, setSavingId] = useState<number | null>(null);
   const [autoSynced, setAutoSynced] = useState(false);
   const [lastSyncedInfo, setLastSyncedInfo] = useState<string | null>(null);
@@ -281,6 +285,32 @@ export default function AdminLayananPage() {
     }
   }
 
+  async function saveWarrantyDays(service: ServiceRow) {
+    const trimmed = editWarrantyDays.trim();
+    const parsed = trimmed === "" ? 0 : Math.floor(Number(trimmed));
+    if (isNaN(parsed) || parsed < 0 || parsed > 3650) return;
+
+    try {
+      setSavingId(service.id);
+      const res = await fetch(`/api/admin/services/${service.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ warranty_days: parsed }),
+      });
+      if (res.ok) {
+        setServices((prev) =>
+          prev.map((s) =>
+            s.id === service.id ? { ...s, warranty_days: parsed } : s
+          )
+        );
+        setEditingWarrantyId(null);
+      }
+    } catch {
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   const allSelected = services.length > 0 && selectedIds.size === services.length;
   const someSelected = selectedIds.size > 0 && selectedIds.size < services.length;
 
@@ -396,6 +426,7 @@ export default function AdminLayananPage() {
       buy_price: String(service.buy_price),
       sell_price: String(service.sell_price),
       reseller_price: service.reseller_price != null && service.reseller_price > 0 ? String(service.reseller_price) : "",
+      warranty_days: String(service.warranty_days ?? 0),
       time_info: service.time_info ?? "",
       info: service.info ?? "",
       is_active: Boolean(service.is_active),
@@ -425,6 +456,11 @@ export default function AdminLayananPage() {
       return;
     }
     const normalizedReseller = resellerVal !== null && resellerVal > 0 ? resellerVal : null;
+    const warrantyVal = form.warranty_days.trim() === "" ? 0 : Math.floor(Number(form.warranty_days));
+    if (isNaN(warrantyVal) || warrantyVal < 0 || warrantyVal > 3650) {
+      setFormError("Durasi garansi harus antara 0 hingga 3650 hari");
+      return;
+    }
     setFormSaving(true);
     setFormError(null);
     try {
@@ -439,6 +475,7 @@ export default function AdminLayananPage() {
           buy_price: Number(form.buy_price) || 0,
           sell_price: Number(form.sell_price) || 0,
           reseller_price: normalizedReseller,
+          warranty_days: warrantyVal,
           time_info: form.time_info,
           info: form.info,
           is_active: form.is_active,
@@ -469,6 +506,11 @@ export default function AdminLayananPage() {
       return;
     }
     const normalizedReseller = resellerVal !== null && resellerVal > 0 ? resellerVal : null;
+    const warrantyVal = form.warranty_days.trim() === "" ? 0 : Math.floor(Number(form.warranty_days));
+    if (isNaN(warrantyVal) || warrantyVal < 0 || warrantyVal > 3650) {
+      setFormError("Durasi garansi harus antara 0 hingga 3650 hari");
+      return;
+    }
     setFormSaving(true);
     setFormError(null);
     try {
@@ -482,6 +524,7 @@ export default function AdminLayananPage() {
           buy_price: Number(form.buy_price) || 0,
           sell_price: Number(form.sell_price) || 0,
           reseller_price: normalizedReseller,
+          warranty_days: warrantyVal,
           time_info: form.time_info,
           info: form.info,
           is_active: form.is_active,
@@ -497,6 +540,7 @@ export default function AdminLayananPage() {
         buy_price: Number(form.buy_price) || 0,
         sell_price: Number(form.sell_price) || 0,
         reseller_price: normalizedReseller,
+        warranty_days: warrantyVal,
         time_info: form.time_info,
         info: form.info,
         is_active: form.is_active ? 1 : 0,
@@ -670,6 +714,7 @@ export default function AdminLayananPage() {
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Jual</th>
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Reseller</th>
                 <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Margin</th>
+                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Garansi</th>
                 <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Status</th>
                 <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3 w-16">Aksi</th>
               </tr>
@@ -677,14 +722,14 @@ export default function AdminLayananPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center">
+                  <td colSpan={11} className="py-12 text-center">
                     <Loader2 size={24} className="animate-spin mx-auto text-muted-foreground mb-2" />
                     <p className="text-sm text-muted-foreground">Memuat layanan...</p>
                   </td>
                 </tr>
               ) : services.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center">
+                  <td colSpan={11} className="py-12 text-center">
                     <CloudDownload size={32} className="mx-auto text-muted-foreground mb-3 opacity-40" />
                     <p className="text-sm text-muted-foreground mb-1">Belum ada layanan di database</p>
                     <p className="text-xs text-muted-foreground">Klik &quot;Sync Layanan&quot; untuk mengimpor layanan dari API seller</p>
@@ -857,6 +902,56 @@ export default function AdminLayananPage() {
                           </span>
                         ) : (
                           <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-center">
+                        {editingWarrantyId === service.id ? (
+                          <div className="flex items-center gap-1 justify-center">
+                            <input
+                              type="number"
+                              min="0"
+                              max="3650"
+                              placeholder="Hari"
+                              value={editWarrantyDays}
+                              onChange={(e) => setEditWarrantyDays(e.target.value)}
+                              className="w-20 px-2 py-1 text-sm text-center bg-background border border-brand-primary rounded-md focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                              autoFocus
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") saveWarrantyDays(service);
+                                if (e.key === "Escape") setEditingWarrantyId(null);
+                              }}
+                            />
+                            <button
+                              onClick={() => saveWarrantyDays(service)}
+                              disabled={savingId === service.id}
+                              aria-label="Simpan garansi"
+                              className="p-1 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded"
+                            >
+                              {savingId === service.id ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                            </button>
+                            <button onClick={() => setEditingWarrantyId(null)} aria-label="Batal" className="p-1 text-muted-foreground hover:bg-muted rounded">
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setEditingId(null);
+                              setEditingResellerId(null);
+                              setEditingWarrantyId(service.id);
+                              setEditWarrantyDays(String(service.warranty_days ?? 0));
+                            }}
+                            className="cursor-pointer hover:opacity-80 transition-opacity"
+                            title="Klik untuk edit masa garansi (hari)"
+                          >
+                            {(service.warranty_days ?? 0) > 0 ? (
+                              <span className="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 whitespace-nowrap">
+                                {service.warranty_days} Hari
+                              </span>
+                            ) : (
+                              <span className="text-xs text-muted-foreground hover:text-brand-primary">Tanpa</span>
+                            )}
+                          </button>
                         )}
                       </td>
                       <td className="px-5 py-3.5 text-center">

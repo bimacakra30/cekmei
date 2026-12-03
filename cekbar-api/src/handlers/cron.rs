@@ -147,7 +147,7 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
             let admin_note = ceir_status.get("admin_note").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
 
             if new_status != current_status.as_str() || current_note.as_deref() != Some(status_note) || admin_note.is_some() {
-                let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
+                let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
                 let _ = sqlx::query(&format!(
                     "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), completed_at = {} WHERE order_id = ?",
                     completed
@@ -158,6 +158,9 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
                 .bind(order_id)
                 .execute(&state.db)
                 .await;
+                if new_status == "SUCCESS" {
+                    let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, order_id).await;
+                }
                 let refunded = if new_status == "FAILED" {
                     crate::services::wallet_service::refund_order_if_needed(
                         state,

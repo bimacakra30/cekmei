@@ -70,7 +70,7 @@ async fn create(
 
     // Fetch service
     let service: Option<ServiceRow> = sqlx::query_as(
-        "SELECT service_id, service_name, category, CAST(sell_price AS CHAR) as sell_price, CAST(reseller_price AS CHAR) as reseller_price, CAST(buy_price AS CHAR) as buy_price, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
+        "SELECT service_id, service_name, category, CAST(sell_price AS CHAR) as sell_price, CAST(reseller_price AS CHAR) as reseller_price, CAST(buy_price AS CHAR) as buy_price, warranty_days, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
     )
     .bind(&body.service_id)
     .fetch_optional(&state.db)
@@ -179,7 +179,7 @@ async fn create(
         .await?;
 
         sqlx::query(
-            "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, is_direct_order, unit_price) VALUES (?, ?, ?, ?, ?, ?, 'BALANCE', 'PENDING', true, ?)"
+            "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, is_direct_order, unit_price, warranty_days) VALUES (?, ?, ?, ?, ?, ?, 'BALANCE', 'PENDING', true, ?, ?)"
         )
         .bind(&order_id)
         .bind(user.id)
@@ -188,6 +188,7 @@ async fn create(
         .bind(&imei_json)
         .bind(total_price)
         .bind(unit_price)
+        .bind(service.warranty_days.max(0))
         .execute(&mut *tx)
         .await?;
 
@@ -260,7 +261,7 @@ async fn create(
     let mut tx = state.db.begin().await?;
 
     sqlx::query(
-        "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, unit_price) VALUES (?, ?, ?, ?, ?, ?, 'QRIS', 'PENDING_PAYMENT', ?)"
+        "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, unit_price, warranty_days) VALUES (?, ?, ?, ?, ?, ?, 'QRIS', 'PENDING_PAYMENT', ?, ?)"
     )
     .bind(&order_id)
     .bind(user.id)
@@ -269,6 +270,7 @@ async fn create(
     .bind(&imei_json)
     .bind(total_price)
     .bind(unit_price)
+    .bind(service.warranty_days.max(0))
     .execute(&mut *tx)
     .await?;
 
@@ -596,7 +598,7 @@ async fn refresh_status(
             let admin_note = ceir_status.get("admin_note").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
 
             if new_status != order.status || Some(status_note.to_string()) != order.status_note || admin_note.is_some() {
-                let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
+                let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
                 sqlx::query(&format!(
                     "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), completed_at = {} WHERE order_id = ?",
                     completed
@@ -607,6 +609,10 @@ async fn refresh_status(
                 .bind(&order_id)
                 .execute(&state.db)
                 .await?;
+
+                if new_status == "SUCCESS" {
+                    let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &order_id).await;
+                }
 
                 let refunded = if new_status == "FAILED" {
                     crate::services::wallet_service::refund_order_if_needed(
@@ -652,12 +658,13 @@ async fn refresh_status(
 
             if result.is_some() && order.results.is_none() {
                 sqlx::query(
-                    "UPDATE orders SET results = ?, status = 'SUCCESS', completed_at = NOW() WHERE order_id = ?"
+                    "UPDATE orders SET results = ?, status = 'SUCCESS', completed_at = UTC_TIMESTAMP() WHERE order_id = ?"
                 )
                 .bind(serde_json::to_string(&ceir_status).unwrap_or_default())
                 .bind(&order_id)
                 .execute(&state.db)
                 .await?;
+                let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &order_id).await;
                 state.broadcast_order_by_id(&order_id, false).await;
             }
 
@@ -690,6 +697,7 @@ struct ServiceRow {
     sell_price: String,
     reseller_price: Option<String>,
     buy_price: String,
+    warranty_days: i32,
     is_active: bool,
     api_provider: String,
     api_type: Option<String>,

@@ -27,6 +27,7 @@ pub struct Order {
     pub dhru_order_id: Option<String>,
     pub ceir_order_id: Option<String>,
     pub roamer_months: Option<i8>,
+    pub warranty_days: i32,
     pub status_note: Option<String>,
     pub unit_price: Decimal,
     pub results: Option<serde_json::Value>,
@@ -36,6 +37,7 @@ pub struct Order {
     pub processed_by: Option<i32>,
     pub processed_at: Option<NaiveDateTime>,
     pub completed_at: Option<NaiveDateTime>,
+    pub warranty_expires_at: Option<NaiveDateTime>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }

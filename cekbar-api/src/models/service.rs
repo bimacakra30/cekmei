@@ -16,6 +16,7 @@ pub struct Service {
     pub buy_price: Decimal,
     pub sell_price: Decimal,
     pub reseller_price: Option<Decimal>,
+    pub warranty_days: i32,
     pub time_info: String,
     pub info: Option<String>,
     pub min_qty: i32,

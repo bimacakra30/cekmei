@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { statusConfig } from "@/lib/status-config";
 import { CeirResultRenderer } from "@/components/history/ceir-result-renderer";
 import { CeirResultsData, isCeirResults, getServiceLabel, StatusCatatan } from "@/lib/ceir-helpers";
+import { WarrantyCell, OrderWarrantySection } from "@/components/admin/warranty-panel";
 
 type AdminOrder = {
   orderId: string;
@@ -16,6 +17,8 @@ type AdminOrder = {
   ceirOrderId: string | null;
   statusNote: string | null;
   roamerMonths: number | null;
+  warrantyDays: number;
+  warrantyExpiresAt: string | null;
   results: unknown;
   paymentId: string | null;
   paymentStatus: string | null;
@@ -41,6 +44,7 @@ export default function AdminPesananPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filterOrderStatus, setFilterOrderStatus] = useState("ALL");
+  const [filterWarranty, setFilterWarranty] = useState("ALL");
   const [selectedOrder, setSelectedOrder] = useState<AdminOrder | null>(null);
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(10);
@@ -52,6 +56,7 @@ export default function AdminPesananPage() {
     try {
       const params = new URLSearchParams();
       if (filterOrderStatus !== "ALL") params.set("orderStatus", filterOrderStatus);
+      if (filterWarranty !== "ALL") params.set("warranty", filterWarranty);
       if (search) params.set("search", search);
       params.set("page", String(page));
       params.set("limit", String(perPage));
@@ -66,10 +71,10 @@ export default function AdminPesananPage() {
     } finally {
       setLoading(false);
     }
-  }, [filterOrderStatus, search, page, perPage]);
+  }, [filterOrderStatus, filterWarranty, search, page, perPage]);
 
   useEffect(() => { fetchOrders(); }, [fetchOrders]);
-  useEffect(() => { setPage(1); }, [filterOrderStatus, search, perPage]);
+  useEffect(() => { setPage(1); }, [filterOrderStatus, filterWarranty, search, perPage]);
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -95,7 +100,7 @@ export default function AdminPesananPage() {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari order ID, username, CEIR ID..."
+              placeholder="Cari order ID, IMEI, username, CEIR ID..."
               className="w-full pl-8 pr-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30"
             />
           </div>
@@ -111,6 +116,17 @@ export default function AdminPesananPage() {
             <option value="SUCCESS">Selesai</option>
             <option value="FAILED">Gagal</option>
             <option value="EXPIRED">Expired</option>
+          </select>
+          <select
+            value={filterWarranty}
+            onChange={(e) => setFilterWarranty(e.target.value)}
+            className="px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+          >
+            <option value="ALL">Semua Garansi</option>
+            <option value="ACTIVE">Garansi Aktif</option>
+            <option value="EXPIRING">Segera Habis ≤7h</option>
+            <option value="EXPIRED">Expired</option>
+            <option value="NONE">Tanpa Garansi</option>
           </select>
           <button
             onClick={fetchOrders}
@@ -141,6 +157,7 @@ export default function AdminPesananPage() {
                   <th className="text-left text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Total</th>
                   <th className="text-left text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Order</th>
                   <th className="text-left text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Bayar</th>
+                  <th className="text-left text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3 hidden lg:table-cell">Garansi</th>
                   <th className="text-left text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-4 py-3">Aksi</th>
                 </tr>
               </thead>
@@ -187,6 +204,13 @@ export default function AdminPesananPage() {
                         ) : (
                           <span className="text-xs text-muted-foreground">—</span>
                         )}
+                      </td>
+                      <td className="px-4 py-3.5 hidden lg:table-cell">
+                        <WarrantyCell
+                          orderStatus={order.orderStatus}
+                          warrantyDays={order.warrantyDays}
+                          warrantyExpiresAt={order.warrantyExpiresAt}
+                        />
                       </td>
                       <td className="px-4 py-3.5">
                         <button
@@ -278,13 +302,30 @@ export default function AdminPesananPage() {
       )}
 
       {selectedOrder && typeof document !== "undefined" && (
-        <AdminDetailModal order={selectedOrder} onClose={() => setSelectedOrder(null)} />
+        <AdminDetailModal
+          order={selectedOrder}
+          onClose={() => setSelectedOrder(null)}
+          onWarrantyUpdated={(next) => {
+            setSelectedOrder((prev) =>
+              prev ? { ...prev, warrantyDays: next.warrantyDays, warrantyExpiresAt: next.warrantyExpiresAt } : null
+            );
+            fetchOrders();
+          }}
+        />
       )}
     </div>
   );
 }
 
-function AdminDetailModal({ order, onClose }: { order: AdminOrder; onClose: () => void }) {
+function AdminDetailModal({
+  order,
+  onClose,
+  onWarrantyUpdated,
+}: {
+  order: AdminOrder;
+  onClose: () => void;
+  onWarrantyUpdated: (next: { warrantyDays: number; warrantyExpiresAt: string | null }) => void;
+}) {
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     document.addEventListener("keydown", handleEsc);
@@ -378,6 +419,15 @@ function AdminDetailModal({ order, onClose }: { order: AdminOrder; onClose: () =
               )}
             </div>
           </div>
+
+          <OrderWarrantySection
+            orderId={order.orderId}
+            orderStatus={order.orderStatus}
+            completedAt={order.completedAt}
+            warrantyDays={order.warrantyDays}
+            warrantyExpiresAt={order.warrantyExpiresAt}
+            onChanged={onWarrantyUpdated}
+          />
 
           <div className="border-b border-border pb-3">
             <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">

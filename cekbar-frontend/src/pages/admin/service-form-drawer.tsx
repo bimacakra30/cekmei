@@ -10,6 +10,7 @@ type ServiceForm = {
   buy_price: string;
   sell_price: string;
   reseller_price: string;
+  warranty_days: string;
   time_info: string;
   info: string;
   is_active: boolean;
@@ -233,6 +234,47 @@ export function ServiceFormDrawer({
           )}
 
           <div className="border-t border-border" />
+
+          <div>
+            <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+              Masa Garansi (Hari)
+            </label>
+            <input
+              type="number"
+              min="0"
+              max="3650"
+              value={form.warranty_days}
+              onChange={e => setField("warranty_days", e.target.value)}
+              placeholder="0 (Tanpa garansi)"
+              className="w-full px-3 py-2.5 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary transition-colors"
+            />
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {[
+                { label: "Tanpa", val: "0" },
+                { label: "7 Hari", val: "7" },
+                { label: "30 Hari", val: "30" },
+                { label: "90 Hari", val: "90" },
+                { label: "180 Hari", val: "180" },
+                { label: "365 Hari", val: "365" },
+              ].map((preset) => (
+                <button
+                  key={preset.val}
+                  type="button"
+                  onClick={() => setField("warranty_days", preset.val)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                    (form.warranty_days || "0") === preset.val
+                      ? "bg-brand-primary/10 border-brand-primary text-brand-primary"
+                      : "border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-1.5">
+              Dihitung otomatis dari tanggal order selesai (khusus monitoring Admin Panel). Isi 0 jika tanpa garansi.
+            </p>
+          </div>
 
           <div>
             <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Estimasi Waktu</label>

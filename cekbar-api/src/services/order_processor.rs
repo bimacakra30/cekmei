@@ -136,13 +136,14 @@ pub async fn process_order_after_payment(
                     }
                 }
                 sqlx::query(
-                    "UPDATE orders SET status = 'SUCCESS', ceir_order_id = ?, results = ?, completed_at = NOW() WHERE order_id = ?"
+                    "UPDATE orders SET status = 'SUCCESS', ceir_order_id = ?, results = ?, completed_at = UTC_TIMESTAMP() WHERE order_id = ?"
                 )
                 .bind(&ceir_order_id)
                 .bind(serde_json::to_string(&stored).unwrap_or_default())
                 .bind(order_id)
                 .execute(&state.db)
                 .await?;
+                let _ = apply_warranty_on_success(&state.db, order_id).await;
                 state.broadcast_order_by_id(order_id, false).await;
                 tracing::info!("[ProcessOrder] Order {}: CEIR success, ceir_order_id={}", order_id, ceir_order_id);
                 spawn_low_ceir_balance_check(state);
@@ -317,6 +318,45 @@ pub async fn process_order_after_payment(
 
 fn json_err(msg: &str) -> String {
     serde_json::json!({"error": msg}).to_string()
+}
+
+/// Hitung & simpan masa garansi dari tanggal selesai order (`completed_at`).
+/// Memakai snapshot `orders.warranty_days` jika > 0, fallback ke `services.warranty_days`.
+pub async fn apply_warranty_on_success(db: &sqlx::MySqlPool, order_id: &str) -> Result<(), sqlx::Error> {
+    let row: Option<(i32, Option<i32>, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
+        "SELECT o.warranty_days, s.warranty_days, o.completed_at \
+         FROM orders o \
+         LEFT JOIN services s ON s.service_id = o.service_id \
+         WHERE o.order_id = ? AND o.status = 'SUCCESS' LIMIT 1",
+    )
+    .bind(order_id)
+    .fetch_optional(db)
+    .await?;
+
+    let Some((order_wd, svc_wd, completed_at)) = row else {
+        return Ok(());
+    };
+
+    let effective_days = if order_wd > 0 {
+        order_wd
+    } else {
+        svc_wd.unwrap_or(0).max(0)
+    };
+
+    if effective_days > 0 {
+        let base_time = completed_at.unwrap_or_else(|| chrono::Utc::now().naive_utc());
+        let expires_at = base_time + chrono::Duration::days(effective_days as i64);
+        sqlx::query(
+            "UPDATE orders SET warranty_days = ?, warranty_expires_at = ? WHERE order_id = ? AND status = 'SUCCESS'",
+        )
+        .bind(effective_days)
+        .bind(expires_at)
+        .bind(order_id)
+        .execute(db)
+        .await?;
+    }
+
+    Ok(())
 }
 
 fn spawn_low_ceir_balance_check(state: &Arc<AppState>) {

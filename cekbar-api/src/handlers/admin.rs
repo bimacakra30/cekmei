@@ -22,7 +22,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/stats", get(get_stats))
         .route("/orders", get(get_orders))
         .route("/orders/manual", get(get_manual_orders))
+        .route("/orders/backfill-warranty", post(backfill_orders_warranty))
         .route("/orders/{orderId}/process", patch(process_order))
+        .route("/orders/{orderId}/warranty", patch(update_order_warranty))
         .route("/services", get(get_services).post(create_service))
         .route("/services/{id}", patch(update_service).delete(delete_service))
         .route("/services/sync", post(sync_services))
@@ -230,9 +232,26 @@ struct AdminOrdersQuery {
     payment_status: Option<String>,
     #[serde(rename = "orderStatus")]
     order_status: Option<String>,
+    warranty: Option<String>,
     search: Option<String>,
     page: Option<u32>,
     limit: Option<u32>,
+}
+
+fn push_warranty_condition(conditions: &mut Vec<String>, warranty: Option<&str>) {
+    match warranty.unwrap_or("ALL") {
+        "ACTIVE" => conditions.push(
+            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at > UTC_TIMESTAMP()".to_string()
+        ),
+        "EXPIRING" => conditions.push(
+            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at > UTC_TIMESTAMP() AND o.warranty_expires_at <= DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY)".to_string()
+        ),
+        "EXPIRED" => conditions.push(
+            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at <= UTC_TIMESTAMP()".to_string()
+        ),
+        "NONE" => conditions.push("o.warranty_expires_at IS NULL".to_string()),
+        _ => {}
+    }
 }
 
 async fn get_orders(
@@ -265,10 +284,12 @@ async fn get_orders(
             params.push(os.clone());
         }
     }
+    push_warranty_condition(&mut conditions, q.warranty.as_deref());
     if let Some(ref s) = q.search {
         if !s.is_empty() {
-            conditions.push("(o.order_id LIKE ? OR o.service_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR o.ceir_order_id LIKE ?)".to_string());
+            conditions.push("(o.order_id LIKE ? OR o.service_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR o.ceir_order_id LIKE ? OR CAST(o.imei_list AS CHAR) LIKE ?)".to_string());
             let pat = format!("%{}%", s);
+            params.push(pat.clone());
             params.push(pat.clone());
             params.push(pat.clone());
             params.push(pat.clone());
@@ -290,8 +311,8 @@ async fn get_orders(
 
     let sql = format!(
         "SELECT o.order_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price, \
-         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, CAST(o.results AS CHAR) as results, \
-         o.admin_note, o.is_manual_order, o.created_at, o.updated_at, o.completed_at, \
+         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, o.warranty_days, CAST(o.results AS CHAR) as results, \
+         o.admin_note, o.is_manual_order, o.created_at, o.updated_at, o.completed_at, o.warranty_expires_at, \
          u.username, u.email, u.nama, \
          p.payment_id, CAST(p.total_amount AS CHAR) as total_amount, p.status AS payment_status, \
          p.confirmed_at, p.payment_type, p.gopay_transaction_id \
@@ -323,6 +344,8 @@ async fn get_orders(
             "paymentMethod": r.payment_method,
             "orderStatus": r.order_status, "ceirOrderId": r.ceir_order_id,
             "statusNote": r.status_note, "roamerMonths": r.roamer_months,
+            "warrantyDays": r.warranty_days,
+            "warrantyExpiresAt": r.warranty_expires_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
             "results": results, "paymentId": r.payment_id,
             "paymentStatus": effective_payment_status,
             "paymentType": effective_payment_type,
@@ -360,12 +383,14 @@ struct AdminOrderRow {
     ceir_order_id: Option<String>,
     status_note: Option<String>,
     roamer_months: Option<i8>,
+    warranty_days: i32,
     results: Option<String>,
     admin_note: Option<String>,
     is_manual_order: bool,
     created_at: chrono::NaiveDateTime,
     updated_at: chrono::NaiveDateTime,
     completed_at: Option<chrono::NaiveDateTime>,
+    warranty_expires_at: Option<chrono::NaiveDateTime>,
     username: String,
     email: String,
     nama: String,
@@ -450,6 +475,12 @@ async fn process_order(
             .bind(&target).bind(&status_note).bind(now).bind(&body.admin_note).bind(&order_id)
             .execute(&state.db).await?;
 
+            if target == "SUCCESS" {
+                if let Err(e) = crate::services::order_processor::apply_warranty_on_success(&state.db, &order_id).await {
+                    tracing::error!("Admin complete: apply warranty failed for order {}: {}", order_id, e);
+                }
+            }
+
             if target == "FAILED" {
                 match crate::services::wallet_service::refund_order_if_needed(
                     &state,
@@ -471,11 +502,248 @@ async fn process_order(
     Ok(Json(json!({ "success": true, "status": target, "refunded": refunded })))
 }
 
+// ── PATCH /admin/orders/:orderId/warranty ──────────────────────────────
+
+#[derive(Deserialize)]
+struct UpdateOrderWarrantyBody {
+    extend_days: Option<i32>,
+    warranty_expires_at: Option<String>,
+    warranty_days: Option<i32>,
+    clear: Option<bool>,
+}
+
+async fn update_order_warranty(
+    State(state): State<Arc<AppState>>,
+    user: CurrentUser,
+    Path(order_id): Path<String>,
+    Json(body): Json<UpdateOrderWarrantyBody>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !is_admin(&user) {
+        return Err(AppError::Forbidden);
+    }
+
+    let row: Option<(String, Option<chrono::NaiveDateTime>, i32, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
+        "SELECT status, completed_at, warranty_days, warranty_expires_at FROM orders WHERE order_id = ? LIMIT 1",
+    )
+    .bind(&order_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (status, completed_at, current_days, current_expires) =
+        row.ok_or_else(|| AppError::NotFound("Order tidak ditemukan".into()))?;
+
+    if status != "SUCCESS" {
+        return Err(AppError::BadRequest("Garansi hanya dapat diatur pada order berstatus Selesai".into()));
+    }
+
+    if body.clear == Some(true) {
+        sqlx::query("UPDATE orders SET warranty_days = 0, warranty_expires_at = NULL WHERE order_id = ?")
+            .bind(&order_id)
+            .execute(&state.db)
+            .await?;
+        return Ok(Json(json!({
+            "success": true,
+            "warrantyDays": 0,
+            "warrantyExpiresAt": null,
+        })));
+    }
+
+    let now = chrono::Utc::now().naive_utc();
+
+    let (new_days, new_expires) = if let Some(ext) = body.extend_days {
+        if ext == 0 || !(-3650..=3650).contains(&ext) {
+            return Err(AppError::BadRequest("Jumlah hari perpanjangan tidak valid".into()));
+        }
+        let base = match current_expires {
+            Some(exp) if exp > now => exp,
+            Some(exp) if ext < 0 => exp,
+            _ => now,
+        };
+        let next_exp = base + chrono::Duration::days(ext as i64);
+        let computed_days = if let Some(comp) = completed_at {
+            (next_exp - comp).num_days().max(0) as i32
+        } else {
+            (current_days + ext).max(0)
+        };
+        (computed_days, next_exp)
+    } else if let Some(ref raw_date) = body.warranty_expires_at {
+        let trimmed = raw_date.trim();
+        let parsed = chrono::DateTime::parse_from_rfc3339(trimmed)
+            .map(|dt| dt.naive_utc())
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M"))
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S"))
+            .or_else(|_| {
+                chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map(|d| {
+                    // End of day WIB (23:59:59 WIB = 16:59:59 UTC) so the selected date is inclusive
+                    d.and_hms_opt(16, 59, 59).unwrap()
+                })
+            })
+            .map_err(|_| AppError::BadRequest("Format tanggal berakhir garansi tidak valid (gunakan YYYY-MM-DD)".into()))?;
+        let computed_days = body.warranty_days.unwrap_or_else(|| {
+            if let Some(comp) = completed_at {
+                (parsed - comp).num_days().max(1) as i32
+            } else {
+                current_days.max(1)
+            }
+        });
+        (computed_days.clamp(0, 3650), parsed)
+    } else if let Some(days) = body.warranty_days {
+        if !(0..=3650).contains(&days) {
+            return Err(AppError::BadRequest("Durasi garansi harus antara 0 hingga 3650 hari".into()));
+        }
+        if days == 0 {
+            sqlx::query("UPDATE orders SET warranty_days = 0, warranty_expires_at = NULL WHERE order_id = ?")
+                .bind(&order_id)
+                .execute(&state.db)
+                .await?;
+            return Ok(Json(json!({
+                "success": true,
+                "warrantyDays": 0,
+                "warrantyExpiresAt": null,
+            })));
+        }
+        let base = completed_at.unwrap_or(now);
+        (days, base + chrono::Duration::days(days as i64))
+    } else {
+        return Err(AppError::BadRequest("Isi extend_days, warranty_expires_at, warranty_days, atau clear".into()));
+    };
+
+    sqlx::query("UPDATE orders SET warranty_days = ?, warranty_expires_at = ? WHERE order_id = ?")
+        .bind(new_days)
+        .bind(new_expires)
+        .bind(&order_id)
+        .execute(&state.db)
+        .await?;
+
+    Ok(Json(json!({
+        "success": true,
+        "warrantyDays": new_days,
+        "warrantyExpiresAt": new_expires.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+    })))
+}
+
+// ── POST /admin/orders/backfill-warranty ───────────────────────────────
+
+#[derive(Deserialize)]
+struct BackfillWarrantyBody {
+    overwrite: Option<bool>,
+}
+
+async fn backfill_orders_warranty(
+    State(state): State<Arc<AppState>>,
+    user: CurrentUser,
+    body: Option<Json<BackfillWarrantyBody>>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !is_admin(&user) {
+        return Err(AppError::Forbidden);
+    }
+
+    let overwrite = body.and_then(|Json(b)| b.overwrite).unwrap_or(false);
+
+    let rows_affected = if overwrite {
+        // Sync ulang semua order SUCCESS berdasarkan warranty_days layanan saat ini (fallback ke roamer_months / nama layanan jika layanan sudah dihapus)
+        let res = sqlx::query(
+            "UPDATE orders o \
+             LEFT JOIN services s ON s.service_id = o.service_id \
+             SET \
+               o.warranty_days = CASE \
+                 WHEN s.service_id IS NOT NULL THEN COALESCE(s.warranty_days, 0) \
+                 WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                 ELSE 0 \
+               END, \
+               o.warranty_expires_at = CASE \
+                 WHEN (CASE \
+                   WHEN s.service_id IS NOT NULL THEN COALESCE(s.warranty_days, 0) \
+                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                   ELSE 0 \
+                 END) > 0 \
+                 THEN DATE_ADD(COALESCE(o.completed_at, o.updated_at, o.created_at), INTERVAL (CASE \
+                   WHEN s.service_id IS NOT NULL THEN COALESCE(s.warranty_days, 0) \
+                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                   ELSE 0 \
+                 END) DAY) \
+                 ELSE NULL \
+               END \
+             WHERE o.status = 'SUCCESS'",
+        )
+        .execute(&state.db)
+        .await?;
+        res.rows_affected()
+    } else {
+        // Hanya isi order SUCCESS yang belum memiliki warranty_expires_at
+        let res = sqlx::query(
+            "UPDATE orders o \
+             LEFT JOIN services s ON s.service_id = o.service_id \
+             SET \
+               o.warranty_days = CASE \
+                 WHEN COALESCE(s.warranty_days, 0) > 0 THEN s.warranty_days \
+                 WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                 ELSE 0 \
+               END, \
+               o.warranty_expires_at = CASE \
+                 WHEN (CASE \
+                   WHEN COALESCE(s.warranty_days, 0) > 0 THEN s.warranty_days \
+                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                   ELSE 0 \
+                 END) > 0 \
+                 THEN DATE_ADD(COALESCE(o.completed_at, o.updated_at, o.created_at), INTERVAL (CASE \
+                   WHEN COALESCE(s.warranty_days, 0) > 0 THEN s.warranty_days \
+                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                   ELSE 0 \
+                 END) DAY) \
+                 ELSE NULL \
+               END \
+             WHERE o.status = 'SUCCESS' AND o.warranty_expires_at IS NULL",
+        )
+        .execute(&state.db)
+        .await?;
+        res.rows_affected()
+    };
+
+    Ok(Json(json!({
+        "ok": true,
+        "updatedOrders": rows_affected,
+        "overwrite": overwrite,
+        "message": format!("Backfill selesai: {} order diperbarui", rows_affected),
+    })))
+}
+
 // ── GET /admin/orders/manual ───────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct ManualOrdersQuery {
     status: Option<String>,
+    warranty: Option<String>,
     search: Option<String>,
     page: Option<u32>,
     limit: Option<u32>,
@@ -504,10 +772,13 @@ async fn get_manual_orders(
         }
     }
 
+    push_warranty_condition(&mut conditions, q.warranty.as_deref());
+
     if let Some(ref search) = q.search {
         if !search.is_empty() {
-            conditions.push("(o.order_id LIKE ? OR o.service_name LIKE ? OR u.username LIKE ? OR u.email LIKE ?)".to_string());
+            conditions.push("(o.order_id LIKE ? OR o.service_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR CAST(o.imei_list AS CHAR) LIKE ?)".to_string());
             let pat = format!("%{}%", search);
+            params.push(pat.clone());
             params.push(pat.clone());
             params.push(pat.clone());
             params.push(pat.clone());
@@ -528,8 +799,8 @@ async fn get_manual_orders(
     // Data
     let data_sql = format!(
         "SELECT o.order_id, o.service_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price, \
-         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, CAST(o.results AS CHAR) as results, o.admin_note, \
-         o.processed_by, o.processed_at, o.is_direct_order, o.created_at, o.updated_at, o.completed_at, \
+         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, o.warranty_days, CAST(o.results AS CHAR) as results, o.admin_note, \
+         o.processed_by, o.processed_at, o.is_direct_order, o.created_at, o.updated_at, o.completed_at, o.warranty_expires_at, \
          u.id, u.username, u.email, u.nama, \
          p.payment_id, CAST(p.total_amount AS CHAR) as total_amount, p.status AS payment_status, p.confirmed_at, p.payment_type \
          FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN payments p ON p.order_id = o.order_id \
@@ -560,6 +831,8 @@ async fn get_manual_orders(
             "paymentMethod": r.payment_method,
             "orderStatus": r.order_status, "ceirOrderId": r.ceir_order_id,
             "statusNote": r.status_note, "roamerMonths": r.roamer_months,
+            "warrantyDays": r.warranty_days,
+            "warrantyExpiresAt": r.warranty_expires_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
             "results": r.results.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()),
             "adminNote": r.admin_note, "processedBy": r.processed_by,
             "processedAt": r.processed_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
@@ -584,12 +857,26 @@ async fn get_manual_orders(
         status_counts.insert(s.clone(), json!(c));
     }
 
+    // Warranty summary counts for completed manual orders
+    let (w_active, w_expiring, w_expired): (i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+           CAST(COALESCE(SUM(CASE WHEN warranty_expires_at > UTC_TIMESTAMP() THEN 1 ELSE 0 END), 0) AS SIGNED), \
+           CAST(COALESCE(SUM(CASE WHEN warranty_expires_at > UTC_TIMESTAMP() AND warranty_expires_at <= DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY) THEN 1 ELSE 0 END), 0) AS SIGNED), \
+           CAST(COALESCE(SUM(CASE WHEN warranty_expires_at <= UTC_TIMESTAMP() THEN 1 ELSE 0 END), 0) AS SIGNED) \
+         FROM orders WHERE is_manual_order = 1 AND status = 'SUCCESS' AND warranty_expires_at IS NOT NULL"
+    ).fetch_one(&state.db).await?;
+
     let total_pages = ((total as f64) / (limit as f64)).ceil() as u32;
 
     Ok(Json(json!({
         "orders": orders,
         "pagination": { "total": total, "page": page, "limit": limit, "totalPages": total_pages },
         "statusCounts": status_counts,
+        "warrantyCounts": {
+            "active": w_active,
+            "expiring": w_expiring,
+            "expired": w_expired,
+        },
     })))
 }
 
@@ -605,6 +892,7 @@ struct ManualOrderRow {
     ceir_order_id: Option<String>,
     status_note: Option<String>,
     roamer_months: Option<i8>,
+    warranty_days: i32,
     results: Option<String>,
     admin_note: Option<String>,
     processed_by: Option<i32>,
@@ -613,6 +901,7 @@ struct ManualOrderRow {
     created_at: chrono::NaiveDateTime,
     updated_at: chrono::NaiveDateTime,
     completed_at: Option<chrono::NaiveDateTime>,
+    warranty_expires_at: Option<chrono::NaiveDateTime>,
     #[sqlx(rename = "id")]
     _user_id: i32,
     username: String,
@@ -677,7 +966,7 @@ async fn get_services(
     let sql = format!(
         "SELECT id, service_id, service_name, group_name, category, api_provider, api_service_id, \
          CAST(buy_price AS CHAR) as buy_price, CAST(sell_price AS CHAR) as sell_price, \
-         CAST(reseller_price AS CHAR) as reseller_price, \
+         CAST(reseller_price AS CHAR) as reseller_price, warranty_days, \
          time_info, info, is_active, min_qty, max_qty, custom_field_name, custom_field_regex, \
          custom_field_maxlen, allow_bulk, api_type, last_synced_at, created_at, updated_at \
          FROM services {} ORDER BY group_name ASC, service_name ASC \
@@ -700,6 +989,7 @@ async fn get_services(
         "buy_price": r.buy_price.parse::<f64>().unwrap_or(0.0),
         "sell_price": r.sell_price.parse::<f64>().unwrap_or(0.0),
         "reseller_price": r.reseller_price.as_deref().and_then(|v| v.parse::<f64>().ok()).filter(|&v| v > 0.0),
+        "warranty_days": r.warranty_days,
         "time_info": r.time_info, "info": r.info, "is_active": r.is_active,
         "min_qty": r.min_qty, "max_qty": r.max_qty,
         "custom_field_name": r.custom_field_name, "custom_field_regex": r.custom_field_regex,
@@ -735,6 +1025,7 @@ struct ServiceRow {
     buy_price: String,
     sell_price: String,
     reseller_price: Option<String>,
+    warranty_days: i32,
     time_info: String,
     info: Option<String>,
     is_active: bool,
@@ -763,6 +1054,7 @@ struct CreateServiceBody {
     buy_price: Option<f64>,
     sell_price: Option<f64>,
     reseller_price: Option<f64>,
+    warranty_days: Option<i32>,
     time_info: Option<String>,
     info: Option<String>,
     is_active: Option<bool>,
@@ -797,6 +1089,10 @@ async fn create_service(
         }
     }
     let reseller_price = body.reseller_price.filter(|&v| v > 0.0);
+    let warranty_days = body.warranty_days.unwrap_or(0);
+    if !(0..=3650).contains(&warranty_days) {
+        return Err(AppError::BadRequest("Durasi garansi harus antara 0 hingga 3650 hari".into()));
+    }
 
     let sid = match &body.service_id {
         Some(s) if !s.trim().is_empty() => {
@@ -819,8 +1115,8 @@ async fn create_service(
 
     let result = sqlx::query(
         "INSERT INTO services (service_id, service_name, group_name, category, api_provider, api_service_id, \
-         buy_price, sell_price, reseller_price, time_info, info, is_active) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+         buy_price, sell_price, reseller_price, warranty_days, time_info, info, is_active) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind(&sid).bind(sname).bind(gname)
     .bind(&body.category)
@@ -829,6 +1125,7 @@ async fn create_service(
     .bind(buy_price)
     .bind(sell_price)
     .bind(reseller_price)
+    .bind(warranty_days)
     .bind(time_info)
     .bind(info)
     .bind(is_active)
@@ -845,6 +1142,7 @@ async fn create_service(
                 "buy_price": buy_price,
                 "sell_price": sell_price,
                 "reseller_price": reseller_price,
+                "warranty_days": warranty_days,
                 "time_info": time_info,
                 "info": info,
                 "is_active": if is_active { 1 } else { 0 },
@@ -931,6 +1229,28 @@ async fn update_service(
                 None => {
                     return Err(AppError::BadRequest("Format harga reseller tidak valid".into()));
                 }
+            }
+        }
+    }
+
+    if let Some(v) = body.get("warranty_days") {
+        let parsed = if v.is_null() || v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
+            Some(0i64)
+        } else {
+            v.as_i64()
+                .or_else(|| v.as_u64().map(|n| n as i64))
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        };
+        match parsed {
+            Some(n) if (0..=3650).contains(&n) => {
+                sets.push("warranty_days = ?".to_string());
+                vals.push(n.to_string());
+            }
+            Some(_) => {
+                return Err(AppError::BadRequest("Durasi garansi harus antara 0 hingga 3650 hari".into()));
+            }
+            None => {
+                return Err(AppError::BadRequest("Format durasi garansi tidak valid".into()));
             }
         }
     }

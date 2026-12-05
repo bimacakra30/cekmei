@@ -1,6 +1,6 @@
 use serde::Serialize;
 use sqlx::FromRow;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Utc};
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct PasswordReset {
@@ -8,7 +8,7 @@ pub struct PasswordReset {
     pub email: String,
     pub token: String,
     pub used: bool,
-    pub expires_at: NaiveDateTime,
-    pub created_at: NaiveDateTime,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 

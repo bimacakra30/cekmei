@@ -44,9 +44,9 @@ pub fn router() -> Router<Arc<AppState>> {
 
 fn date_filter(range: &str, col: &str) -> String {
     match range {
-        "week" => format!("AND {} >= DATE_SUB(NOW(), INTERVAL 7 DAY)", col),
-        "month" => format!("AND {} >= DATE_SUB(NOW(), INTERVAL 30 DAY)", col),
-        _ => format!("AND DATE({}) = CURDATE()", col),
+        "week" => format!("AND {} >= NOW() - INTERVAL '7 days'", col),
+        "month" => format!("AND {} >= NOW() - INTERVAL '30 days'", col),
+        _ => format!("AND ({} AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date", col),
     }
 }
 
@@ -73,22 +73,22 @@ async fn get_stats(
 
     // Revenue (QRIS LUNAS + BALANCE paid orders; top-ups are NOT order revenue)
     let rev_qris: (String,) = sqlx::query_as(&format!(
-        "SELECT CAST(COALESCE(SUM(total_amount), 0) AS CHAR) AS total FROM payments p WHERE p.status = 'LUNAS' {}", pay_df
+        "SELECT COALESCE(SUM(total_amount), 0)::text AS total FROM payments p WHERE p.status = 'LUNAS' {}", pay_df
     )).fetch_one(&state.db).await?;
     let rev_bal: (String,) = sqlx::query_as(&format!(
-        "SELECT CAST(COALESCE(SUM(o.total_price), 0) AS CHAR) AS total FROM orders o \
+        "SELECT COALESCE(SUM(o.total_price), 0)::text AS total FROM orders o \
          WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING', 'PROCESSING', 'SUCCESS') {}", order_df
     )).fetch_one(&state.db).await?;
     let total_revenue: f64 = rev_qris.0.parse::<f64>().unwrap_or(0.0) + rev_bal.0.parse::<f64>().unwrap_or(0.0);
 
     // Seller cost (QRIS LUNAS + BALANCE paid orders)
     let seller_qris: (String,) = sqlx::query_as(&format!(
-        "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) AS total \
+        "SELECT COALESCE(SUM(s.buy_price * CASE WHEN jsonb_typeof(o.imei_list) = 'array' THEN jsonb_array_length(o.imei_list) ELSE 0 END), 0)::text AS total \
          FROM orders o JOIN payments p ON p.order_id = o.order_id JOIN services s ON s.service_id = o.service_id \
          WHERE p.status = 'LUNAS' {}", pay_df
     )).fetch_one(&state.db).await?;
     let seller_bal: (String,) = sqlx::query_as(&format!(
-        "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) AS total \
+        "SELECT COALESCE(SUM(s.buy_price * CASE WHEN jsonb_typeof(o.imei_list) = 'array' THEN jsonb_array_length(o.imei_list) ELSE 0 END), 0)::text AS total \
          FROM orders o JOIN services s ON s.service_id = o.service_id \
          WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING', 'PROCESSING', 'SUCCESS') {}", order_df
     )).fetch_one(&state.db).await?;
@@ -111,7 +111,7 @@ async fn get_stats(
 
     // Orders today
     let ot: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM orders WHERE DATE(created_at) = CURDATE()"
+        "SELECT COUNT(*) FROM orders WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date"
     ).fetch_one(&state.db).await?;
 
     // Pending
@@ -126,20 +126,20 @@ async fn get_stats(
 
     // Revenue chart (last 7 days — QRIS LUNAS + BALANCE paid orders)
     let chart_rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT day, CAST(COALESCE(SUM(amt), 0) AS CHAR), CAST(SUM(cnt) AS SIGNED) \
+        "SELECT day, COALESCE(SUM(amt), 0)::text, SUM(cnt)::bigint \
          FROM ( \
-           SELECT DATE_FORMAT(DATE(confirmed_at), '%Y-%m-%d') AS day, total_amount AS amt, 1 AS cnt \
-           FROM payments WHERE status = 'LUNAS' AND confirmed_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) \
+           SELECT TO_CHAR((confirmed_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day, total_amount AS amt, 1 AS cnt \
+           FROM payments WHERE status = 'LUNAS' AND (confirmed_at AT TIME ZONE 'Asia/Jakarta')::date >= (NOW() AT TIME ZONE 'Asia/Jakarta')::date - INTERVAL '6 days' \
            UNION ALL \
-           SELECT DATE_FORMAT(DATE(created_at), '%Y-%m-%d') AS day, total_price AS amt, 1 AS cnt \
+           SELECT TO_CHAR((created_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day, total_price AS amt, 1 AS cnt \
            FROM orders WHERE payment_method = 'BALANCE' AND status IN ('PENDING', 'PROCESSING', 'SUCCESS') \
-           AND created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) \
+           AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= (NOW() AT TIME ZONE 'Asia/Jakarta')::date - INTERVAL '6 days' \
          ) combined \
          GROUP BY day ORDER BY day ASC"
     ).fetch_all(&state.db).await?;
 
     let mut daily_revenue = Vec::new();
-    let today = chrono::Utc::now().date_naive();
+    let today = (chrono::Utc::now() + chrono::Duration::hours(7)).date_naive();
     for i in (0..7).rev() {
         let day = today - chrono::Duration::days(i);
         let day_str = day.format("%Y-%m-%d").to_string();
@@ -159,7 +159,7 @@ async fn get_stats(
 
     // Top services
     let top_rows: Vec<(String, i64, String)> = sqlx::query_as(
-        "SELECT service_name, COUNT(*) as cnt, CAST(COALESCE(SUM(total_price),0) AS CHAR) \
+        "SELECT service_name, COUNT(*) as cnt, COALESCE(SUM(total_price), 0)::text \
          FROM orders GROUP BY service_name ORDER BY cnt DESC LIMIT 5"
     ).fetch_all(&state.db).await?;
     let top_services: Vec<serde_json::Value> = top_rows.iter().map(|(n, t, r)| json!({
@@ -167,8 +167,8 @@ async fn get_stats(
     })).collect();
 
     // Recent orders
-    let recent_rows: Vec<(String, String, String, String, String, chrono::NaiveDateTime, Option<String>, String)> = sqlx::query_as(&format!(
-        "SELECT o.order_id, u.username, o.service_name, CAST(o.total_price AS CHAR), o.status, o.created_at, p.payment_type, o.payment_method \
+    let recent_rows: Vec<(String, String, String, String, String, chrono::DateTime<chrono::Utc>, Option<String>, String)> = sqlx::query_as(&format!(
+        "SELECT o.order_id, u.username, o.service_name, o.total_price::text, o.status, o.created_at, p.payment_type, o.payment_method \
          FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN payments p ON p.order_id = o.order_id \
          WHERE 1=1 {} ORDER BY o.created_at DESC LIMIT 20", order_df
     )).fetch_all(&state.db).await?;
@@ -186,11 +186,11 @@ async fn get_stats(
 
     // Wallet totals (liability & top-up volume, separate from order revenue)
     let (total_user_balance,): (i64,) = sqlx::query_as(
-        "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users"
+        "SELECT COALESCE(SUM(balance), 0)::bigint FROM users"
     ).fetch_one(&state.db).await?;
 
     let (total_topup,): (i64,) = sqlx::query_as(&format!(
-        "SELECT CAST(COALESCE(SUM(t.amount), 0) AS SIGNED) FROM topups t WHERE t.status = 'LUNAS' {}", topup_df
+        "SELECT COALESCE(SUM(t.amount), 0)::bigint FROM topups t WHERE t.status = 'LUNAS' {}", topup_df
     )).fetch_one(&state.db).await?;
 
     // CEIRID balance
@@ -255,13 +255,13 @@ struct AdminOrdersQuery {
 fn push_warranty_condition(conditions: &mut Vec<String>, warranty: Option<&str>) {
     match warranty.unwrap_or("ALL") {
         "ACTIVE" => conditions.push(
-            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at > UTC_TIMESTAMP()".to_string()
+            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at > NOW()".to_string()
         ),
         "EXPIRING" => conditions.push(
-            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at > UTC_TIMESTAMP() AND o.warranty_expires_at <= DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY)".to_string()
+            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at > NOW() AND o.warranty_expires_at <= NOW() + INTERVAL '7 days'".to_string()
         ),
         "EXPIRED" => conditions.push(
-            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at <= UTC_TIMESTAMP()".to_string()
+            "o.status = 'SUCCESS' AND o.warranty_expires_at IS NOT NULL AND o.warranty_expires_at <= NOW()".to_string()
         ),
         "NONE" => conditions.push("o.warranty_expires_at IS NULL".to_string()),
         _ => {}
@@ -283,32 +283,39 @@ async fn get_orders(
 
     let mut conditions = Vec::new();
     let mut params: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(ref ps) = q.payment_status {
         if ps == "LUNAS" {
             conditions.push("(p.status = 'LUNAS' OR o.payment_method = 'BALANCE')".to_string());
         } else if !ps.is_empty() && ps != "ALL" {
-            conditions.push("p.status = ?".to_string());
+            conditions.push(format!("p.status = ${}", param_idx));
+            param_idx += 1;
             params.push(ps.clone());
         }
     }
     if let Some(ref os) = q.order_status {
         if os != "ALL" {
-            conditions.push("o.status = ?".to_string());
+            conditions.push(format!("o.status = ${}", param_idx));
+            param_idx += 1;
             params.push(os.clone());
         }
     }
     push_warranty_condition(&mut conditions, q.warranty.as_deref());
     if let Some(ref s) = q.search {
         if !s.is_empty() {
-            conditions.push("(o.order_id LIKE ? OR o.service_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR o.ceir_order_id LIKE ? OR CAST(o.imei_list AS CHAR) LIKE ?)".to_string());
+            let p1 = param_idx;
+            let p2 = param_idx + 1;
+            let p3 = param_idx + 2;
+            let p4 = param_idx + 3;
+            let p5 = param_idx + 4;
+            let p6 = param_idx + 5;
+            param_idx += 6;
+            conditions.push(format!("(o.order_id ILIKE ${p1} OR o.service_name ILIKE ${p2} OR u.username ILIKE ${p3} OR u.email ILIKE ${p4} OR o.ceir_order_id ILIKE ${p5} OR o.imei_list::text ILIKE ${p6})"));
             let pat = format!("%{}%", s);
-            params.push(pat.clone());
-            params.push(pat.clone());
-            params.push(pat.clone());
-            params.push(pat.clone());
-            params.push(pat.clone());
-            params.push(pat);
+            for _ in 0..6 {
+                params.push(pat.clone());
+            }
         }
     }
 
@@ -323,20 +330,22 @@ async fn get_orders(
     for p in &params { count_q = count_q.bind(p); }
     let (total,) = count_q.fetch_one(&state.db).await?;
 
+    let limit_p = param_idx;
+    let offset_p = param_idx + 1;
     let sql = format!(
-        "SELECT o.order_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price, \
-         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, o.warranty_days, CAST(o.results AS CHAR) as results, \
+        "SELECT o.order_id, o.service_name, o.imei_list::text as imei_list, o.total_price::text as total_price, \
+         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, o.warranty_days, o.results::text as results, \
          o.admin_note, o.is_manual_order, o.created_at, o.updated_at, o.completed_at, o.warranty_expires_at, \
          u.username, u.email, u.nama, \
-         p.payment_id, CAST(p.total_amount AS CHAR) as total_amount, p.status AS payment_status, \
+         p.payment_id, p.total_amount::text as total_amount, p.status AS payment_status, \
          p.confirmed_at, p.payment_type, p.gopay_transaction_id \
          FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN payments p ON p.order_id = o.order_id \
-         {} ORDER BY o.created_at DESC LIMIT ? OFFSET ?", where_clause
+         {} ORDER BY o.created_at DESC LIMIT ${} OFFSET ${}", where_clause, limit_p, offset_p
     );
 
     let mut query = sqlx::query_as::<_, AdminOrderRow>(&sql);
     for p in &params { query = query.bind(p); }
-    query = query.bind(limit).bind(offset);
+    query = query.bind(limit as i64).bind(offset as i64);
     let rows: Vec<AdminOrderRow> = query.fetch_all(&state.db).await?;
 
     let orders: Vec<serde_json::Value> = rows.iter().map(|r| {
@@ -396,22 +405,22 @@ struct AdminOrderRow {
     order_status: String,
     ceir_order_id: Option<String>,
     status_note: Option<String>,
-    roamer_months: Option<i8>,
+    roamer_months: Option<i16>,
     warranty_days: i32,
     results: Option<String>,
     admin_note: Option<String>,
     is_manual_order: bool,
-    created_at: chrono::NaiveDateTime,
-    updated_at: chrono::NaiveDateTime,
-    completed_at: Option<chrono::NaiveDateTime>,
-    warranty_expires_at: Option<chrono::NaiveDateTime>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    warranty_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     username: String,
     email: String,
     nama: String,
     payment_id: Option<String>,
     total_amount: Option<String>,
     payment_status: Option<String>,
-    confirmed_at: Option<chrono::NaiveDateTime>,
+    confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
     payment_type: Option<String>,
     gopay_transaction_id: Option<String>,
 }
@@ -445,7 +454,7 @@ async fn process_order(
     }
 
     let row: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
-        "SELECT order_id, status, is_manual_order, admin_note FROM orders WHERE order_id = ? LIMIT 1"
+        "SELECT order_id, status, is_manual_order, admin_note FROM orders WHERE order_id = $1 LIMIT 1"
     ).bind(&order_id).fetch_optional(&state.db).await?;
 
     let (_, current_status, is_manual, _) = row.ok_or_else(|| AppError::NotFound("Order tidak ditemukan".into()))?;
@@ -465,7 +474,7 @@ async fn process_order(
         return Err(AppError::BadRequest(format!("Tidak bisa ubah status dari {} ke {}", current_status, target)));
     }
 
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
     let status_note = match target.as_str() {
         "PROCESSING" => body.admin_note.as_deref().unwrap_or("Sedang diproses oleh admin").to_string(),
         "SUCCESS" => body.admin_note.as_deref().unwrap_or("Pesanan selesai diproses").to_string(),
@@ -477,14 +486,14 @@ async fn process_order(
     match target.as_str() {
         "PROCESSING" => {
             sqlx::query(
-                "UPDATE orders SET status = ?, status_note = ?, processed_by = ?, processed_at = ?, admin_note = COALESCE(?, admin_note) WHERE order_id = ?"
+                "UPDATE orders SET status = $1, status_note = $2, processed_by = $3, processed_at = $4, admin_note = COALESCE($5, admin_note) WHERE order_id = $6"
             )
             .bind(&target).bind(&status_note).bind(user.id).bind(now).bind(&body.admin_note).bind(&order_id)
             .execute(&state.db).await?;
         }
         "SUCCESS" | "FAILED" => {
             sqlx::query(
-                "UPDATE orders SET status = ?, status_note = ?, completed_at = ?, admin_note = COALESCE(?, admin_note) WHERE order_id = ?"
+                "UPDATE orders SET status = $1, status_note = $2, completed_at = $3, admin_note = COALESCE($4, admin_note) WHERE order_id = $5"
             )
             .bind(&target).bind(&status_note).bind(now).bind(&body.admin_note).bind(&order_id)
             .execute(&state.db).await?;
@@ -536,8 +545,8 @@ async fn update_order_warranty(
         return Err(AppError::Forbidden);
     }
 
-    let row: Option<(String, Option<chrono::NaiveDateTime>, i32, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
-        "SELECT status, completed_at, warranty_days, warranty_expires_at FROM orders WHERE order_id = ? LIMIT 1",
+    let row: Option<(String, Option<chrono::DateTime<chrono::Utc>>, i32, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT status, completed_at, warranty_days, warranty_expires_at FROM orders WHERE order_id = $1 LIMIT 1",
     )
     .bind(&order_id)
     .fetch_optional(&state.db)
@@ -551,7 +560,7 @@ async fn update_order_warranty(
     }
 
     if body.clear == Some(true) {
-        sqlx::query("UPDATE orders SET warranty_days = 0, warranty_expires_at = NULL WHERE order_id = ?")
+        sqlx::query("UPDATE orders SET warranty_days = 0, warranty_expires_at = NULL WHERE order_id = $1")
             .bind(&order_id)
             .execute(&state.db)
             .await?;
@@ -562,7 +571,7 @@ async fn update_order_warranty(
         })));
     }
 
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
 
     let (new_days, new_expires) = if let Some(ext) = body.extend_days {
         if ext == 0 || !(-3650..=3650).contains(&ext) {
@@ -583,13 +592,13 @@ async fn update_order_warranty(
     } else if let Some(ref raw_date) = body.warranty_expires_at {
         let trimmed = raw_date.trim();
         let parsed = chrono::DateTime::parse_from_rfc3339(trimmed)
-            .map(|dt| dt.naive_utc())
-            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M"))
-            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S"))
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M").map(|d| d.and_utc()))
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S").map(|d| d.and_utc()))
             .or_else(|_| {
                 chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map(|d| {
                     // End of day WIB (23:59:59 WIB = 16:59:59 UTC) so the selected date is inclusive
-                    d.and_hms_opt(16, 59, 59).unwrap()
+                    d.and_hms_opt(16, 59, 59).unwrap().and_utc()
                 })
             })
             .map_err(|_| AppError::BadRequest("Format tanggal berakhir garansi tidak valid (gunakan YYYY-MM-DD)".into()))?;
@@ -606,7 +615,7 @@ async fn update_order_warranty(
             return Err(AppError::BadRequest("Durasi garansi harus antara 0 hingga 3650 hari".into()));
         }
         if days == 0 {
-            sqlx::query("UPDATE orders SET warranty_days = 0, warranty_expires_at = NULL WHERE order_id = ?")
+            sqlx::query("UPDATE orders SET warranty_days = 0, warranty_expires_at = NULL WHERE order_id = $1")
                 .bind(&order_id)
                 .execute(&state.db)
                 .await?;
@@ -622,7 +631,7 @@ async fn update_order_warranty(
         return Err(AppError::BadRequest("Isi extend_days, warranty_expires_at, warranty_days, atau clear".into()));
     };
 
-    sqlx::query("UPDATE orders SET warranty_days = ?, warranty_expires_at = ? WHERE order_id = ?")
+    sqlx::query("UPDATE orders SET warranty_days = $1, warranty_expires_at = $2 WHERE order_id = $3")
         .bind(new_days)
         .bind(new_expires)
         .bind(&order_id)
@@ -657,43 +666,28 @@ async fn backfill_orders_warranty(
     let rows_affected = if overwrite {
         // Sync ulang semua order SUCCESS berdasarkan warranty_days layanan saat ini (fallback ke roamer_months / nama layanan jika layanan sudah dihapus)
         let res = sqlx::query(
-            "UPDATE orders o \
-             LEFT JOIN services s ON s.service_id = o.service_id \
-             SET \
-               o.warranty_days = CASE \
-                 WHEN s.service_id IS NOT NULL THEN COALESCE(s.warranty_days, 0) \
-                 WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
-                 ELSE 0 \
-               END, \
-               o.warranty_expires_at = CASE \
-                 WHEN (CASE \
+            "WITH computed AS ( \
+               SELECT o.id, \
+                 CASE \
                    WHEN s.service_id IS NOT NULL THEN COALESCE(s.warranty_days, 0) \
-                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months::integer * 30 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
                    ELSE 0 \
-                 END) > 0 \
-                 THEN DATE_ADD(COALESCE(o.completed_at, o.updated_at, o.created_at), INTERVAL (CASE \
-                   WHEN s.service_id IS NOT NULL THEN COALESCE(s.warranty_days, 0) \
-                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
-                   ELSE 0 \
-                 END) DAY) \
-                 ELSE NULL \
-               END \
-             WHERE o.status = 'SUCCESS'",
+                 END AS days, \
+                 COALESCE(o.completed_at, o.updated_at, o.created_at) AS base_time \
+               FROM orders o \
+               LEFT JOIN services s ON s.service_id = o.service_id \
+               WHERE o.status = 'SUCCESS' \
+             ) \
+             UPDATE orders o \
+             SET warranty_days = c.days, \
+                 warranty_expires_at = CASE WHEN c.days > 0 THEN c.base_time + (c.days * INTERVAL '1 day') ELSE NULL END \
+             FROM computed c \
+             WHERE o.id = c.id",
         )
         .execute(&state.db)
         .await?;
@@ -701,43 +695,28 @@ async fn backfill_orders_warranty(
     } else {
         // Hanya isi order SUCCESS yang belum memiliki warranty_expires_at
         let res = sqlx::query(
-            "UPDATE orders o \
-             LEFT JOIN services s ON s.service_id = o.service_id \
-             SET \
-               o.warranty_days = CASE \
-                 WHEN COALESCE(s.warranty_days, 0) > 0 THEN s.warranty_days \
-                 WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
-                 WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
-                 ELSE 0 \
-               END, \
-               o.warranty_expires_at = CASE \
-                 WHEN (CASE \
+            "WITH computed AS ( \
+               SELECT o.id, \
+                 CASE \
                    WHEN COALESCE(s.warranty_days, 0) > 0 THEN s.warranty_days \
-                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
+                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months::integer * 30 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
+                   WHEN o.is_manual_order = true AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
                    ELSE 0 \
-                 END) > 0 \
-                 THEN DATE_ADD(COALESCE(o.completed_at, o.updated_at, o.created_at), INTERVAL (CASE \
-                   WHEN COALESCE(s.warranty_days, 0) > 0 THEN s.warranty_days \
-                   WHEN COALESCE(o.roamer_months, 0) > 0 THEN o.roamer_months * 30 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%12 bulan%' THEN 365 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%6 bulan%' THEN 180 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%3 bulan%' THEN 90 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%2 bulan%' THEN 60 \
-                   WHEN o.is_manual_order = 1 AND LOWER(o.service_name) LIKE '%1 bulan%' THEN 30 \
-                   ELSE 0 \
-                 END) DAY) \
-                 ELSE NULL \
-               END \
-             WHERE o.status = 'SUCCESS' AND o.warranty_expires_at IS NULL",
+                 END AS days, \
+                 COALESCE(o.completed_at, o.updated_at, o.created_at) AS base_time \
+               FROM orders o \
+               LEFT JOIN services s ON s.service_id = o.service_id \
+               WHERE o.status = 'SUCCESS' AND o.warranty_expires_at IS NULL \
+             ) \
+             UPDATE orders o \
+             SET warranty_days = c.days, \
+                 warranty_expires_at = CASE WHEN c.days > 0 THEN c.base_time + (c.days * INTERVAL '1 day') ELSE NULL END \
+             FROM computed c \
+             WHERE o.id = c.id",
         )
         .execute(&state.db)
         .await?;
@@ -776,12 +755,14 @@ async fn get_manual_orders(
     let limit = q.limit.unwrap_or(20).min(50);
     let offset = (page - 1) * limit;
 
-    let mut conditions = vec!["o.is_manual_order = 1".to_string()];
+    let mut conditions = vec!["o.is_manual_order = true".to_string()];
     let mut params: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(ref s) = q.status {
         if s != "ALL" {
-            conditions.push("o.status = ?".to_string());
+            conditions.push(format!("o.status = ${}", param_idx));
+            param_idx += 1;
             params.push(s.clone());
         }
     }
@@ -790,13 +771,17 @@ async fn get_manual_orders(
 
     if let Some(ref search) = q.search {
         if !search.is_empty() {
-            conditions.push("(o.order_id LIKE ? OR o.service_name LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR CAST(o.imei_list AS CHAR) LIKE ?)".to_string());
+            let p1 = param_idx;
+            let p2 = param_idx + 1;
+            let p3 = param_idx + 2;
+            let p4 = param_idx + 3;
+            let p5 = param_idx + 4;
+            param_idx += 5;
+            conditions.push(format!("(o.order_id ILIKE ${p1} OR o.service_name ILIKE ${p2} OR u.username ILIKE ${p3} OR u.email ILIKE ${p4} OR o.imei_list::text ILIKE ${p5})"));
             let pat = format!("%{}%", search);
-            params.push(pat.clone());
-            params.push(pat.clone());
-            params.push(pat.clone());
-            params.push(pat.clone());
-            params.push(pat);
+            for _ in 0..5 {
+                params.push(pat.clone());
+            }
         }
     }
 
@@ -811,20 +796,22 @@ async fn get_manual_orders(
     let (total,) = count_q.fetch_one(&state.db).await?;
 
     // Data
+    let limit_p = param_idx;
+    let offset_p = param_idx + 1;
     let data_sql = format!(
-        "SELECT o.order_id, o.service_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price, \
-         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, o.warranty_days, CAST(o.results AS CHAR) as results, o.admin_note, \
+        "SELECT o.order_id, o.service_id, o.service_name, o.imei_list::text as imei_list, o.total_price::text as total_price, \
+         o.payment_method, o.status AS order_status, o.ceir_order_id, o.status_note, o.roamer_months, o.warranty_days, o.results::text as results, o.admin_note, \
          o.processed_by, o.processed_at, o.is_direct_order, o.created_at, o.updated_at, o.completed_at, o.warranty_expires_at, \
          u.id, u.username, u.email, u.nama, \
-         p.payment_id, CAST(p.total_amount AS CHAR) as total_amount, p.status AS payment_status, p.confirmed_at, p.payment_type \
+         p.payment_id, p.total_amount::text as total_amount, p.status AS payment_status, p.confirmed_at, p.payment_type \
          FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN payments p ON p.order_id = o.order_id \
          WHERE {} \
          ORDER BY CASE o.status WHEN 'PENDING' THEN 1 WHEN 'PROCESSING' THEN 2 WHEN 'SUCCESS' THEN 3 WHEN 'FAILED' THEN 4 ELSE 5 END, \
-         o.created_at DESC LIMIT ? OFFSET ?", where_clause
+         o.created_at DESC LIMIT ${} OFFSET ${}", where_clause, limit_p, offset_p
     );
     let mut data_q = sqlx::query_as::<_, ManualOrderRow>(&data_sql);
     for p in &params { data_q = data_q.bind(p); }
-    data_q = data_q.bind(limit).bind(offset);
+    data_q = data_q.bind(limit as i64).bind(offset as i64);
     let rows: Vec<ManualOrderRow> = data_q.fetch_all(&state.db).await?;
 
     let orders: Vec<serde_json::Value> = rows.iter().map(|r| {
@@ -864,7 +851,7 @@ async fn get_manual_orders(
 
     // Status counts
     let sc_rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT status, COUNT(*) FROM orders WHERE is_manual_order = 1 GROUP BY status"
+        "SELECT status, COUNT(*) FROM orders WHERE is_manual_order = true GROUP BY status"
     ).fetch_all(&state.db).await?;
     let mut status_counts = serde_json::Map::new();
     for (s, c) in &sc_rows {
@@ -874,10 +861,10 @@ async fn get_manual_orders(
     // Warranty summary counts for completed manual orders
     let (w_active, w_expiring, w_expired): (i64, i64, i64) = sqlx::query_as(
         "SELECT \
-           CAST(COALESCE(SUM(CASE WHEN warranty_expires_at > UTC_TIMESTAMP() THEN 1 ELSE 0 END), 0) AS SIGNED), \
-           CAST(COALESCE(SUM(CASE WHEN warranty_expires_at > UTC_TIMESTAMP() AND warranty_expires_at <= DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY) THEN 1 ELSE 0 END), 0) AS SIGNED), \
-           CAST(COALESCE(SUM(CASE WHEN warranty_expires_at <= UTC_TIMESTAMP() THEN 1 ELSE 0 END), 0) AS SIGNED) \
-         FROM orders WHERE is_manual_order = 1 AND status = 'SUCCESS' AND warranty_expires_at IS NOT NULL"
+           COALESCE(SUM(CASE WHEN warranty_expires_at > NOW() THEN 1 ELSE 0 END), 0)::bigint, \
+           COALESCE(SUM(CASE WHEN warranty_expires_at > NOW() AND warranty_expires_at <= NOW() + INTERVAL '7 days' THEN 1 ELSE 0 END), 0)::bigint, \
+           COALESCE(SUM(CASE WHEN warranty_expires_at <= NOW() THEN 1 ELSE 0 END), 0)::bigint \
+         FROM orders WHERE is_manual_order = true AND status = 'SUCCESS' AND warranty_expires_at IS NOT NULL"
     ).fetch_one(&state.db).await?;
 
     let total_pages = ((total as f64) / (limit as f64)).ceil() as u32;
@@ -905,17 +892,17 @@ struct ManualOrderRow {
     order_status: String,
     ceir_order_id: Option<String>,
     status_note: Option<String>,
-    roamer_months: Option<i8>,
+    roamer_months: Option<i16>,
     warranty_days: i32,
     results: Option<String>,
     admin_note: Option<String>,
     processed_by: Option<i32>,
-    processed_at: Option<chrono::NaiveDateTime>,
+    processed_at: Option<chrono::DateTime<chrono::Utc>>,
     is_direct_order: bool,
-    created_at: chrono::NaiveDateTime,
-    updated_at: chrono::NaiveDateTime,
-    completed_at: Option<chrono::NaiveDateTime>,
-    warranty_expires_at: Option<chrono::NaiveDateTime>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    warranty_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     #[sqlx(rename = "id")]
     _user_id: i32,
     username: String,
@@ -924,7 +911,7 @@ struct ManualOrderRow {
     payment_id: Option<String>,
     total_amount: Option<String>,
     payment_status: Option<String>,
-    confirmed_at: Option<chrono::NaiveDateTime>,
+    confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
     payment_type: Option<String>,
 }
 
@@ -953,16 +940,23 @@ async fn get_services(
 
     let mut conditions = Vec::new();
     let mut params: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(ref g) = q.group {
         if g != "ALL" {
-            conditions.push("group_name = ?".to_string());
+            conditions.push(format!("group_name = ${}", param_idx));
+            param_idx += 1;
             params.push(g.clone());
         }
     }
     if let Some(ref s) = q.search {
         if !s.is_empty() {
-            conditions.push("(service_name LIKE ? OR service_id LIKE ?)".to_string());
+            conditions.push(format!(
+                "(service_name ILIKE ${} OR service_id ILIKE ${})",
+                param_idx,
+                param_idx + 1
+            ));
+            param_idx += 2;
             let pat = format!("%{}%", s);
             params.push(pat.clone());
             params.push(pat);
@@ -979,17 +973,20 @@ async fn get_services(
 
     let sql = format!(
         "SELECT id, service_id, service_name, group_name, category, api_provider, api_service_id, \
-         CAST(buy_price AS CHAR) as buy_price, CAST(sell_price AS CHAR) as sell_price, \
-         CAST(reseller_price AS CHAR) as reseller_price, warranty_days, \
+         buy_price::text AS buy_price, sell_price::text AS sell_price, \
+         reseller_price::text AS reseller_price, warranty_days, \
          time_info, info, is_active, min_qty, max_qty, custom_field_name, custom_field_regex, \
          custom_field_maxlen, allow_bulk, api_type, last_synced_at, created_at, updated_at \
          FROM services {} ORDER BY group_name ASC, service_name ASC \
-         LIMIT ? OFFSET ?", where_clause
+         LIMIT ${} OFFSET ${}",
+        where_clause,
+        param_idx,
+        param_idx + 1
     );
 
     let mut query = sqlx::query_as::<_, ServiceRow>(&sql);
     for p in &params { query = query.bind(p); }
-    query = query.bind(limit).bind(offset);
+    query = query.bind(limit as i64).bind(offset as i64);
     let rows: Vec<ServiceRow> = query.fetch_all(&state.db).await?;
 
     let groups: Vec<(String,)> = sqlx::query_as(
@@ -1014,8 +1011,8 @@ async fn get_services(
     let total_pages = ((total as f64) / (limit as f64)).ceil() as u32;
 
     // Active/inactive counts (unfiltered)
-    let active_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM services WHERE is_active = 1").fetch_one(&state.db).await?;
-    let inactive_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM services WHERE is_active = 0").fetch_one(&state.db).await?;
+    let active_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM services WHERE is_active = true").fetch_one(&state.db).await?;
+    let inactive_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM services WHERE is_active = false").fetch_one(&state.db).await?;
 
     Ok(Json(json!({
         "services": services,
@@ -1050,9 +1047,11 @@ struct ServiceRow {
     custom_field_maxlen: String,
     allow_bulk: bool,
     api_type: Option<String>,
-    last_synced_at: Option<chrono::NaiveDateTime>,
-    created_at: chrono::NaiveDateTime,
-    updated_at: chrono::NaiveDateTime,
+    last_synced_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[allow(dead_code)]
+    created_at: chrono::DateTime<chrono::Utc>,
+    #[allow(dead_code)]
+    updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 // ── POST /admin/services ───────────────────────────────────────────────
@@ -1127,10 +1126,11 @@ async fn create_service(
     let info = body.info.as_deref().unwrap_or("");
     let is_active = body.is_active.unwrap_or(true);
 
-    let result = sqlx::query(
+    let result = sqlx::query_scalar::<_, i32>(
         "INSERT INTO services (service_id, service_name, group_name, category, api_provider, api_service_id, \
          buy_price, sell_price, reseller_price, warranty_days, time_info, info, is_active) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+         VALUES ($1, $2, $3, $4, $5, $6, ($7::float8)::numeric, ($8::float8)::numeric, ($9::float8)::numeric, $10, $11, $12, $13) \
+         RETURNING id"
     )
     .bind(&sid).bind(sname).bind(gname)
     .bind(&body.category)
@@ -1143,12 +1143,12 @@ async fn create_service(
     .bind(time_info)
     .bind(info)
     .bind(is_active)
-    .execute(&state.db).await;
+    .fetch_one(&state.db).await;
 
     match result {
-        Ok(res) => Ok(Json(json!({
+        Ok(inserted_id) => Ok(Json(json!({
             "service": {
-                "id": res.last_insert_id() as i32,
+                "id": inserted_id,
                 "service_id": sid,
                 "service_name": sname,
                 "group_name": gname,
@@ -1165,7 +1165,7 @@ async fn create_service(
         }))),
         Err(e) => {
             let msg = e.to_string();
-            if msg.contains("Duplicate") || msg.contains("1062") {
+            if msg.contains("23505") || msg.contains("duplicate key") || msg.contains("unique") {
                 Err(AppError::Conflict("Service ID sudah ada, gunakan ID yang berbeda".into()))
             } else {
                 Err(AppError::Internal("Gagal menambahkan layanan".into()))
@@ -1188,11 +1188,13 @@ async fn update_service(
 
     let mut sets = Vec::new();
     let mut vals: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     macro_rules! field_str {
         ($name:expr) => {
             if let Some(v) = body.get($name) {
-                sets.push(format!("{} = ?", $name));
+                sets.push(format!("{} = ${}", $name, param_idx));
+                param_idx += 1;
                 vals.push(v.as_str().unwrap_or("").to_string());
             }
         };
@@ -1200,8 +1202,22 @@ async fn update_service(
     macro_rules! field_num {
         ($name:expr) => {
             if let Some(v) = body.get($name) {
-                sets.push(format!("{} = ?", $name));
-                vals.push(v.to_string());
+                let parsed = v
+                    .as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
+                match parsed {
+                    Some(n) if n.is_finite() && n >= 0.0 => {
+                        sets.push(format!("{} = (${}::text)::numeric", $name, param_idx));
+                        param_idx += 1;
+                        vals.push(n.to_string());
+                    }
+                    Some(_) => {
+                        return Err(AppError::BadRequest("Harga tidak boleh negatif".into()));
+                    }
+                    None => {
+                        return Err(AppError::BadRequest(format!("Format {} tidak valid", $name)));
+                    }
+                }
             }
         };
     }
@@ -1212,7 +1228,8 @@ async fn update_service(
         if v.is_null() || v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
             sets.push("category = NULL".to_string());
         } else {
-            sets.push("category = ?".to_string());
+            sets.push(format!("category = ${}", param_idx));
+            param_idx += 1;
             vals.push(v.as_str().unwrap_or("").to_string());
         }
     }
@@ -1230,14 +1247,15 @@ async fn update_service(
             let parsed = v.as_f64()
                 .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
             match parsed {
-                Some(n) if n < 0.0 => {
+                Some(n) if !n.is_finite() || n < 0.0 => {
                     return Err(AppError::BadRequest("Harga reseller tidak boleh negatif".into()));
                 }
                 Some(n) if n == 0.0 => {
                     sets.push("reseller_price = NULL".to_string());
                 }
                 Some(n) => {
-                    sets.push("reseller_price = ?".to_string());
+                    sets.push(format!("reseller_price = (${}::text)::numeric", param_idx));
+                    param_idx += 1;
                     vals.push(n.to_string());
                 }
                 None => {
@@ -1257,7 +1275,8 @@ async fn update_service(
         };
         match parsed {
             Some(n) if (0..=3650).contains(&n) => {
-                sets.push("warranty_days = ?".to_string());
+                sets.push(format!("warranty_days = (${}::text)::integer", param_idx));
+                param_idx += 1;
                 vals.push(n.to_string());
             }
             Some(_) => {
@@ -1270,15 +1289,19 @@ async fn update_service(
     }
 
     if let Some(v) = body.get("is_active") {
-        sets.push("is_active = ?".to_string());
-        vals.push(if v.as_bool().unwrap_or(false) { "1".to_string() } else { "0".to_string() });
+        let active = v
+            .as_bool()
+            .unwrap_or_else(|| v.as_i64().map(|n| n != 0).unwrap_or(false));
+        sets.push(format!("is_active = (${}::text)::boolean", param_idx));
+        param_idx += 1;
+        vals.push(if active { "true".to_string() } else { "false".to_string() });
     }
 
     if sets.is_empty() {
         return Err(AppError::BadRequest("Tidak ada field yang diupdate".into()));
     }
 
-    let sql = format!("UPDATE services SET {} WHERE id = ?", sets.join(", "));
+    let sql = format!("UPDATE services SET {} WHERE id = ${}", sets.join(", "), param_idx);
     let mut q = sqlx::query(&sql);
     for v in &vals { q = q.bind(v); }
     q = q.bind(id);
@@ -1302,7 +1325,7 @@ async fn delete_service(
         return Err(AppError::Forbidden);
     }
 
-    let r = sqlx::query("DELETE FROM services WHERE id = ?")
+    let r = sqlx::query("DELETE FROM services WHERE id = $1")
         .bind(id).execute(&state.db).await?;
 
     if r.rows_affected() == 0 {
@@ -1349,27 +1372,30 @@ async fn sync_services(
             inserted += 1;
         }
         let default_category = if svc.api_type == "roamer" { "unblock-imei" } else { "cek-imei" };
+        let maxlen_str = svc.custom_field_maxlen.map(|v| v.to_string()).unwrap_or_default();
         sqlx::query(
             "INSERT INTO services (service_id, service_name, group_name, category, buy_price, time_info, \
              min_qty, max_qty, custom_field_name, custom_field_regex, custom_field_maxlen, \
              allow_bulk, api_provider, api_service_id, api_type, last_synced_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ceir', ?, ?, NOW()) \
-             ON DUPLICATE KEY UPDATE \
-             service_name = VALUES(service_name), group_name = VALUES(group_name), \
-             category = COALESCE(category, VALUES(category)), \
-             buy_price = VALUES(buy_price), time_info = VALUES(time_info), \
-             min_qty = VALUES(min_qty), max_qty = VALUES(max_qty), \
-             custom_field_name = VALUES(custom_field_name), custom_field_regex = VALUES(custom_field_regex), \
-             custom_field_maxlen = VALUES(custom_field_maxlen), allow_bulk = VALUES(allow_bulk), \
-             api_provider = VALUES(api_provider), api_service_id = VALUES(api_service_id), api_type = VALUES(api_type), \
+             VALUES ($1, $2, $3, $4, ($5::float8)::numeric, $6, $7, $8, $9, $10, $11, $12, 'ceir', $13, $14, NOW()) \
+             ON CONFLICT (service_id) DO UPDATE SET \
+             service_name = EXCLUDED.service_name, group_name = EXCLUDED.group_name, \
+             category = COALESCE(services.category, EXCLUDED.category), \
+             buy_price = EXCLUDED.buy_price, time_info = EXCLUDED.time_info, \
+             min_qty = EXCLUDED.min_qty, max_qty = EXCLUDED.max_qty, \
+             custom_field_name = EXCLUDED.custom_field_name, custom_field_regex = EXCLUDED.custom_field_regex, \
+             custom_field_maxlen = EXCLUDED.custom_field_maxlen, allow_bulk = EXCLUDED.allow_bulk, \
+             api_provider = EXCLUDED.api_provider, api_service_id = EXCLUDED.api_service_id, api_type = EXCLUDED.api_type, \
              last_synced_at = NOW()"
         )
         .bind(&svc.service_id).bind(&svc.service_name).bind(&svc.group_name)
         .bind(default_category)
         .bind(svc.buy_price).bind(&svc.time_info)
-        .bind(svc.min_qty).bind(&svc.max_qty)
-        .bind(&svc.custom_field_name).bind(&svc.custom_field_regex).bind(svc.custom_field_maxlen)
-        .bind(svc.allow_bulk)
+        .bind(svc.min_qty.unwrap_or(1)).bind(svc.max_qty.as_deref().unwrap_or(""))
+        .bind(svc.custom_field_name.as_deref().unwrap_or(""))
+        .bind(svc.custom_field_regex.as_deref().unwrap_or(""))
+        .bind(&maxlen_str)
+        .bind(svc.allow_bulk.unwrap_or(false))
         .bind(&svc.service_id).bind(&svc.api_type)
         .execute(&state.db).await?;
     }
@@ -1446,15 +1472,15 @@ async fn sync_ceirgo_services(
             "INSERT INTO services (service_id, service_name, group_name, category, buy_price, time_info, info, \
              min_qty, max_qty, custom_field_name, custom_field_regex, custom_field_maxlen, \
              allow_bulk, is_active, api_provider, api_service_id, api_type, last_synced_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IMEI', '^\\\\d{15}$', '15', ?, false, 'ceirgo', ?, ?, NOW()) \
-             ON DUPLICATE KEY UPDATE \
-             service_name = VALUES(service_name), \
-             category = COALESCE(category, VALUES(category)), \
-             buy_price = VALUES(buy_price), time_info = VALUES(time_info), \
-             info = CASE WHEN COALESCE(info, '') = '' THEN VALUES(info) ELSE info END, \
-             min_qty = VALUES(min_qty), max_qty = VALUES(max_qty), \
-             allow_bulk = VALUES(allow_bulk), \
-             api_provider = VALUES(api_provider), api_service_id = VALUES(api_service_id), api_type = VALUES(api_type), \
+             VALUES ($1, $2, $3, $4, ($5::float8)::numeric, $6, $7, $8, $9, 'IMEI', '^\\d{15}$', '15', $10, false, 'ceirgo', $11, $12, NOW()) \
+             ON CONFLICT (service_id) DO UPDATE SET \
+             service_name = EXCLUDED.service_name, \
+             category = COALESCE(services.category, EXCLUDED.category), \
+             buy_price = EXCLUDED.buy_price, time_info = EXCLUDED.time_info, \
+             info = CASE WHEN COALESCE(services.info, '') = '' THEN EXCLUDED.info ELSE services.info END, \
+             min_qty = EXCLUDED.min_qty, max_qty = EXCLUDED.max_qty, \
+             allow_bulk = EXCLUDED.allow_bulk, \
+             api_provider = EXCLUDED.api_provider, api_service_id = EXCLUDED.api_service_id, api_type = EXCLUDED.api_type, \
              last_synced_at = NOW()"
         )
         .bind(&svc.service_id)
@@ -1505,14 +1531,14 @@ async fn sync_status(
         return Err(AppError::Forbidden);
     }
 
-    let row: Option<(Option<chrono::NaiveDateTime>, i64)> = sqlx::query_as(
+    let row: Option<(Option<chrono::DateTime<chrono::Utc>>, i64)> = sqlx::query_as(
         "SELECT MAX(last_synced_at), COUNT(*) FROM services"
     ).fetch_optional(&state.db).await?;
 
     let (last_synced, total) = row.unwrap_or((None, 0));
     let (is_stale, minutes_ago) = match last_synced {
         Some(ls) => {
-            let diff = chrono::Utc::now().naive_utc() - ls;
+            let diff = chrono::Utc::now() - ls;
             let mins = diff.num_minutes();
             (diff.num_hours() >= 1 || total == 0, Some(mins))
         }
@@ -1548,11 +1574,11 @@ async fn batch_update_services(
         return Err(AppError::BadRequest("ids harus berupa array dan tidak boleh kosong".into()));
     }
 
-    let placeholders = body.ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!("UPDATE services SET is_active = ? WHERE id IN ({})", placeholders);
-    let mut q = sqlx::query(&sql).bind(body.is_active);
-    for id in &body.ids { q = q.bind(id); }
-    let r = q.execute(&state.db).await?;
+    let r = sqlx::query("UPDATE services SET is_active = $1 WHERE id = ANY($2)")
+        .bind(body.is_active)
+        .bind(&body.ids)
+        .execute(&state.db)
+        .await?;
 
     Ok(Json(json!({ "ok": true, "affectedRows": r.rows_affected() })))
 }
@@ -1577,11 +1603,10 @@ async fn batch_delete_services(
         return Err(AppError::BadRequest("ids harus berupa array dan tidak boleh kosong".into()));
     }
 
-    let placeholders = body.ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!("DELETE FROM services WHERE id IN ({})", placeholders);
-    let mut q = sqlx::query(&sql);
-    for id in &body.ids { q = q.bind(id); }
-    let r = q.execute(&state.db).await?;
+    let r = sqlx::query("DELETE FROM services WHERE id = ANY($1)")
+        .bind(&body.ids)
+        .execute(&state.db)
+        .await?;
 
     Ok(Json(json!({ "ok": true, "affectedRows": r.rows_affected() })))
 }
@@ -1611,16 +1636,23 @@ async fn get_users(
 
     let mut conditions = Vec::new();
     let mut params: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(ref r) = q.role {
         if r != "ALL" {
-            conditions.push("role = ?".to_string());
+            conditions.push(format!("role = ${}", param_idx));
+            param_idx += 1;
             params.push(r.clone());
         }
     }
     if let Some(ref s) = q.search {
         if !s.is_empty() {
-            conditions.push("(username LIKE ? OR email LIKE ?)".to_string());
+            conditions.push(format!(
+                "(username ILIKE ${} OR email ILIKE ${})",
+                param_idx,
+                param_idx + 1
+            ));
+            param_idx += 2;
             let pat = format!("%{}%", s);
             params.push(pat.clone());
             params.push(pat);
@@ -1637,13 +1669,17 @@ async fn get_users(
 
     let sql = format!(
         "SELECT id, nama, username, email, no_hp, role, balance, status, last_login_at, created_at, updated_at \
-         FROM users {} ORDER BY FIELD(role, 'superadmin', 'admin', 'reseller', 'user'), created_at DESC \
-         LIMIT ? OFFSET ?", where_clause
+         FROM users {} \
+         ORDER BY CASE role WHEN 'superadmin' THEN 1 WHEN 'admin' THEN 2 WHEN 'reseller' THEN 3 WHEN 'user' THEN 4 ELSE 5 END, created_at DESC \
+         LIMIT ${} OFFSET ${}",
+        where_clause,
+        param_idx,
+        param_idx + 1
     );
 
     let mut query = sqlx::query_as::<_, UserRow>(&sql);
     for p in &params { query = query.bind(p); }
-    query = query.bind(limit).bind(offset);
+    query = query.bind(limit as i64).bind(offset as i64);
     let rows: Vec<UserRow> = query.fetch_all(&state.db).await?;
 
     let users: Vec<serde_json::Value> = rows.iter().map(|r| json!({
@@ -1673,9 +1709,9 @@ struct UserRow {
     role: String,
     balance: i64,
     status: String,
-    last_login_at: Option<chrono::NaiveDateTime>,
-    created_at: chrono::NaiveDateTime,
-    updated_at: chrono::NaiveDateTime,
+    last_login_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 // ── POST /admin/users ──────────────────────────────────────────────────
@@ -1723,14 +1759,14 @@ async fn create_user(
 
     // Check duplicates
     let dup: Option<(i32, String, String)> = sqlx::query_as(
-        "SELECT id, email, username FROM users WHERE email = ? OR username = ? OR no_hp = ? LIMIT 1"
+        "SELECT id, email, username FROM users WHERE LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($2) OR no_hp = $3 LIMIT 1"
     ).bind(&body.email).bind(&body.username).bind(&phone).fetch_optional(&state.db).await?;
 
     if let Some((_, dup_email, dup_username)) = dup {
-        if dup_email == body.email {
+        if dup_email.eq_ignore_ascii_case(&body.email) {
             return Err(AppError::Conflict("Email sudah terdaftar".into()));
         }
-        if dup_username == body.username {
+        if dup_username.eq_ignore_ascii_case(&body.username) {
             return Err(AppError::Conflict("Username sudah terdaftar".into()));
         }
         return Err(AppError::Conflict("Nomor HP sudah terdaftar".into()));
@@ -1741,13 +1777,14 @@ async fn create_user(
 
     sqlx::query(
         "INSERT INTO users (nama, username, email, no_hp, password, role, status, email_verified) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)"
+         VALUES ($1, $2, $3, $4, $5, $6, $7, true)"
     )
     .bind(&body.username).bind(&body.username).bind(&body.email)
     .bind(&phone).bind(&hashed).bind(requested_role).bind(user_status)
     .execute(&state.db).await
     .map_err(|e| {
-        if e.to_string().contains("Duplicate") || e.to_string().contains("1062") {
+        let msg = e.to_string();
+        if msg.contains("23505") || msg.contains("duplicate key") || msg.contains("unique") {
             AppError::Conflict("Email, username, atau nomor HP sudah terdaftar".into())
         } else {
             AppError::Internal("Gagal menambahkan pengguna".into())
@@ -1776,7 +1813,7 @@ async fn update_user(
     let is_admin_role = caller.role == UserRole::Admin;
 
     let target: Option<(i32, String)> = sqlx::query_as(
-        "SELECT id, role FROM users WHERE id = ? LIMIT 1"
+        "SELECT id, role FROM users WHERE id = $1 LIMIT 1"
     ).bind(id).fetch_optional(&state.db).await?;
 
     let (_, target_role) = target.ok_or_else(|| AppError::NotFound("Pengguna tidak ditemukan".into()))?;
@@ -1787,6 +1824,7 @@ async fn update_user(
 
     let mut sets = Vec::new();
     let mut vals: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(role) = body.get("role").and_then(|v| v.as_str()) {
         let valid = ["user", "reseller", "admin"];
@@ -1799,7 +1837,8 @@ async fn update_user(
         if role == "superadmin" {
             return Err(AppError::BadRequest("Tidak dapat menetapkan role superadmin".into()));
         }
-        sets.push("role = ?".to_string());
+        sets.push(format!("role = ${}", param_idx));
+        param_idx += 1;
         vals.push(role.to_string());
     }
 
@@ -1811,18 +1850,20 @@ async fn update_user(
         if is_admin_role && target_role != "user" {
             return Err(AppError::BadRequest("Admin hanya dapat mengubah status pengguna biasa".into()));
         }
-        sets.push("status = ?".to_string());
+        sets.push(format!("status = ${}", param_idx));
+        param_idx += 1;
         vals.push(status.to_string());
     }
 
     if let Some(username) = body.get("username").and_then(|v| v.as_str()) {
         let dup: Option<(i32,)> = sqlx::query_as(
-            "SELECT id FROM users WHERE username = ? AND id != ? LIMIT 1"
+            "SELECT id FROM users WHERE LOWER(username) = LOWER($1) AND id != $2 LIMIT 1"
         ).bind(username).bind(id).fetch_optional(&state.db).await?;
         if dup.is_some() {
             return Err(AppError::Conflict("Username sudah digunakan".into()));
         }
-        sets.push("username = ?".to_string());
+        sets.push(format!("username = ${}", param_idx));
+        param_idx += 1;
         vals.push(username.to_string());
     }
 
@@ -1832,12 +1873,13 @@ async fn update_user(
             return Err(AppError::BadRequest("Format email tidak valid".into()));
         }
         let dup: Option<(i32,)> = sqlx::query_as(
-            "SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1"
+            "SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND id != $2 LIMIT 1"
         ).bind(email).bind(id).fetch_optional(&state.db).await?;
         if dup.is_some() {
             return Err(AppError::Conflict("Email sudah digunakan".into()));
         }
-        sets.push("email = ?".to_string());
+        sets.push(format!("email = ${}", param_idx));
+        param_idx += 1;
         vals.push(email.to_string());
     }
 
@@ -1845,7 +1887,7 @@ async fn update_user(
         return Err(AppError::BadRequest("Tidak ada field yang diupdate".into()));
     }
 
-    let sql = format!("UPDATE users SET {} WHERE id = ?", sets.join(", "));
+    let sql = format!("UPDATE users SET {} WHERE id = ${}", sets.join(", "), param_idx);
     let mut q = sqlx::query(&sql);
     for v in &vals { q = q.bind(v); }
     q = q.bind(id);
@@ -1866,7 +1908,7 @@ async fn delete_user(
     }
 
     let target: Option<(String,)> = sqlx::query_as(
-        "SELECT role FROM users WHERE id = ? LIMIT 1"
+        "SELECT role FROM users WHERE id = $1 LIMIT 1"
     ).bind(id).fetch_optional(&state.db).await?;
 
     let (target_role,) = target.ok_or_else(|| AppError::NotFound("Pengguna tidak ditemukan".into()))?;
@@ -1875,7 +1917,7 @@ async fn delete_user(
         return Err(AppError::BadRequest("Tidak dapat menghapus akun superadmin".into()));
     }
 
-    sqlx::query("DELETE FROM users WHERE id = ?")
+    sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(id).execute(&state.db).await?;
 
     Ok(Json(json!({ "message": "Pengguna berhasil dihapus" })))
@@ -1904,19 +1946,19 @@ async fn get_transactions(
     // Fetch all LUNAS QRIS payments + paid BALANCE orders for summary calculation
     let rows: Vec<TransactionRow> = sqlx::query_as(
         "SELECT * FROM ( \
-           SELECT p.payment_id, p.order_id, CAST(p.total_amount AS CHAR) AS total_amount, \
+           SELECT p.payment_id, p.order_id, p.total_amount::text AS total_amount, \
                   COALESCE(p.payment_type, 'QRIS') AS payment_type, \
                   p.confirmed_at, p.created_at, o.service_name, \
-                  CAST(o.imei_list AS CHAR) AS imei_list, CAST(s.buy_price AS CHAR) AS buy_price \
+                  o.imei_list::text AS imei_list, s.buy_price::text AS buy_price \
            FROM payments p JOIN orders o ON o.order_id = p.order_id \
            JOIN services s ON s.service_id = o.service_id \
            WHERE p.status = 'LUNAS' \
            UNION ALL \
            SELECT CONCAT('BAL-', o.order_id) AS payment_id, o.order_id, \
-                  CAST(o.total_price AS CHAR) AS total_amount, \
+                  o.total_price::text AS total_amount, \
                   'SALDO' AS payment_type, \
                   o.created_at AS confirmed_at, o.created_at, o.service_name, \
-                  CAST(o.imei_list AS CHAR) AS imei_list, CAST(s.buy_price AS CHAR) AS buy_price \
+                  o.imei_list::text AS imei_list, s.buy_price::text AS buy_price \
            FROM orders o JOIN services s ON s.service_id = o.service_id \
            WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING', 'PROCESSING', 'SUCCESS') \
          ) tx \
@@ -2009,8 +2051,8 @@ struct TransactionRow {
     order_id: String,
     total_amount: String,
     payment_type: Option<String>,
-    confirmed_at: Option<chrono::NaiveDateTime>,
-    created_at: chrono::NaiveDateTime,
+    confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: chrono::DateTime<chrono::Utc>,
     service_name: String,
     imei_list: Option<String>,
     buy_price: String,
@@ -2024,7 +2066,7 @@ async fn get_info(
 ) -> AppResult<Json<serde_json::Value>> {
     // Verify from DB — reseller only
     let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT role, status FROM users WHERE id = ? LIMIT 1"
+        "SELECT role, status FROM users WHERE id = $1 LIMIT 1"
     ).bind(caller.id).fetch_optional(&state.db).await?;
 
     let (role, status) = row.ok_or(AppError::Unauthorized)?;
@@ -2114,9 +2156,9 @@ struct AdminTopupRow {
     note: Option<String>,
     created_by: Option<i32>,
     created_by_username: Option<String>,
-    confirmed_at: Option<chrono::NaiveDateTime>,
-    expires_at: Option<chrono::NaiveDateTime>,
-    created_at: chrono::NaiveDateTime,
+    confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: chrono::DateTime<chrono::Utc>,
 }
 
 async fn get_wallet_topups(
@@ -2134,27 +2176,39 @@ async fn get_wallet_topups(
 
     let mut conditions: Vec<String> = Vec::new();
     let mut params: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(ref st) = q.status {
         if !st.is_empty() && st != "ALL" {
-            conditions.push("t.status = ?".to_string());
+            conditions.push(format!("t.status = ${}", param_idx));
+            param_idx += 1;
             params.push(st.clone());
         }
     }
     if let Some(ref m) = q.method {
         if !m.is_empty() && m != "ALL" {
-            conditions.push("t.method = ?".to_string());
+            conditions.push(format!("t.method = ${}", param_idx));
+            param_idx += 1;
             params.push(m.clone());
         }
     }
     if let Some(uid) = q.user_id {
-        conditions.push("t.user_id = ?".to_string());
+        conditions.push(format!("t.user_id = (${}::text)::integer", param_idx));
+        param_idx += 1;
         params.push(uid.to_string());
     }
     if let Some(ref s) = q.search {
         let s = s.trim();
         if !s.is_empty() {
-            conditions.push("(t.topup_id LIKE ? OR t.invoice_number LIKE ? OR u.username LIKE ? OR u.email LIKE ? OR t.note LIKE ?)".to_string());
+            conditions.push(format!(
+                "(t.topup_id ILIKE ${} OR t.invoice_number ILIKE ${} OR u.username ILIKE ${} OR u.email ILIKE ${} OR t.note ILIKE ${})",
+                param_idx,
+                param_idx + 1,
+                param_idx + 2,
+                param_idx + 3,
+                param_idx + 4
+            ));
+            param_idx += 5;
             let pat = format!("%{}%", s);
             for _ in 0..5 {
                 params.push(pat.clone());
@@ -2185,24 +2239,26 @@ async fn get_wallet_topups(
          FROM topups t \
          JOIN users u ON u.id = t.user_id \
          LEFT JOIN users a ON a.id = t.created_by \
-         {} ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
-        where_clause
+         {} ORDER BY t.created_at DESC LIMIT ${} OFFSET ${}",
+        where_clause,
+        param_idx,
+        param_idx + 1
     );
     let mut list_q = sqlx::query_as::<_, AdminTopupRow>(&list_sql);
     for p in &params {
         list_q = list_q.bind(p);
     }
-    list_q = list_q.bind(limit).bind(offset);
+    list_q = list_q.bind(limit as i64).bind(offset as i64);
     let rows = list_q.fetch_all(&state.db).await?;
 
     let (total_user_balance,): (i64,) = sqlx::query_as(
-        "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users"
+        "SELECT COALESCE(SUM(balance), 0)::bigint FROM users"
     )
     .fetch_one(&state.db)
     .await?;
 
     let (total_topup_lunas, total_topup_count): (i64, i64) = sqlx::query_as(
-        "SELECT CAST(COALESCE(SUM(amount), 0) AS SIGNED), COUNT(*) FROM topups WHERE status = 'LUNAS'"
+        "SELECT COALESCE(SUM(amount), 0)::bigint, COUNT(*) FROM topups WHERE status = 'LUNAS'"
     )
     .fetch_one(&state.db)
     .await?;
@@ -2285,7 +2341,7 @@ struct AdminWalletTxRow {
     description: Option<String>,
     created_by: Option<i32>,
     created_by_username: Option<String>,
-    created_at: chrono::NaiveDateTime,
+    created_at: chrono::DateTime<chrono::Utc>,
 }
 
 async fn get_wallet_transactions(
@@ -2303,33 +2359,46 @@ async fn get_wallet_transactions(
 
     let mut conditions: Vec<String> = Vec::new();
     let mut params: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(ref t) = q.tx_type {
         if !t.is_empty() && t != "ALL" {
-            conditions.push("wt.type = ?".to_string());
+            conditions.push(format!("wt.type = ${}", param_idx));
+            param_idx += 1;
             params.push(t.clone());
         }
     }
     if let Some(ref d) = q.direction {
         if !d.is_empty() && d != "ALL" {
-            conditions.push("wt.direction = ?".to_string());
+            conditions.push(format!("wt.direction = ${}", param_idx));
+            param_idx += 1;
             params.push(d.clone());
         }
     }
     if let Some(ref c) = q.category {
         if !c.is_empty() && c != "ALL" {
-            conditions.push("wt.service_category = ?".to_string());
+            conditions.push(format!("wt.service_category = ${}", param_idx));
+            param_idx += 1;
             params.push(c.clone());
         }
     }
     if let Some(uid) = q.user_id {
-        conditions.push("wt.user_id = ?".to_string());
+        conditions.push(format!("wt.user_id = (${}::text)::integer", param_idx));
+        param_idx += 1;
         params.push(uid.to_string());
     }
     if let Some(ref s) = q.search {
         let s = s.trim();
         if !s.is_empty() {
-            conditions.push("(wt.reference_id LIKE ? OR wt.title LIKE ? OR wt.description LIKE ? OR u.username LIKE ? OR u.email LIKE ?)".to_string());
+            conditions.push(format!(
+                "(wt.reference_id ILIKE ${} OR wt.title ILIKE ${} OR wt.description ILIKE ${} OR u.username ILIKE ${} OR u.email ILIKE ${})",
+                param_idx,
+                param_idx + 1,
+                param_idx + 2,
+                param_idx + 3,
+                param_idx + 4
+            ));
+            param_idx += 5;
             let pat = format!("%{}%", s);
             for _ in 0..5 {
                 params.push(pat.clone());
@@ -2361,18 +2430,20 @@ async fn get_wallet_transactions(
          FROM wallet_transactions wt \
          JOIN users u ON u.id = wt.user_id \
          LEFT JOIN users a ON a.id = wt.created_by \
-         {} ORDER BY wt.created_at DESC, wt.id DESC LIMIT ? OFFSET ?",
-        where_clause
+         {} ORDER BY wt.created_at DESC, wt.id DESC LIMIT ${} OFFSET ${}",
+        where_clause,
+        param_idx,
+        param_idx + 1
     );
     let mut list_q = sqlx::query_as::<_, AdminWalletTxRow>(&list_sql);
     for p in &params {
         list_q = list_q.bind(p);
     }
-    list_q = list_q.bind(limit).bind(offset);
+    list_q = list_q.bind(limit as i64).bind(offset as i64);
     let rows = list_q.fetch_all(&state.db).await?;
 
     let (total_user_balance,): (i64,) = sqlx::query_as(
-        "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users"
+        "SELECT COALESCE(SUM(balance), 0)::bigint FROM users"
     )
     .fetch_one(&state.db)
     .await?;

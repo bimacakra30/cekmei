@@ -7,7 +7,7 @@ use axum::{
     routing::get,
     Extension, Json, Router,
 };
-use chrono::{NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::json;
@@ -70,7 +70,7 @@ async fn create(
 
     // Fetch service
     let service: Option<ServiceRow> = sqlx::query_as(
-        "SELECT service_id, service_name, category, CAST(sell_price AS CHAR) as sell_price, CAST(reseller_price AS CHAR) as reseller_price, CAST(buy_price AS CHAR) as buy_price, warranty_days, max_qty, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
+        "SELECT service_id, service_name, category, sell_price::text as sell_price, reseller_price::text as reseller_price, buy_price::text as buy_price, warranty_days, max_qty, is_active, api_provider, api_type FROM services WHERE service_id = $1 LIMIT 1"
     )
     .bind(&body.service_id)
     .fetch_optional(&state.db)
@@ -108,7 +108,7 @@ async fn create(
     let buy_price: f64 = service.buy_price.parse().unwrap_or(0.0);
 
     // Cross-check caller role from DB for accurate tier pricing
-    let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ? LIMIT 1")
+    let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = $1 LIMIT 1")
         .bind(user.id)
         .fetch_optional(&state.db)
         .await?;
@@ -213,7 +213,7 @@ async fn create(
         .await?;
 
         sqlx::query(
-            "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, is_direct_order, unit_price, warranty_days) VALUES (?, ?, ?, ?, ?, ?, 'BALANCE', 'PENDING', true, ?, ?)"
+            "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, is_direct_order, unit_price, warranty_days) VALUES ($1, $2, $3, $4, ($5::text)::jsonb, ($6::float8)::numeric, 'BALANCE', 'PENDING', true, ($7::float8)::numeric, $8)"
         )
         .bind(&order_id)
         .bind(user.id)
@@ -235,7 +235,7 @@ async fn create(
             let msg = e.to_string();
             tracing::error!("Balance order {} processing failed: {}", order_id, msg);
             let note: String = format!("Gagal proses otomatis: {}", msg).chars().take(255).collect();
-            let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+            let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
                 .bind(&note)
                 .bind(&order_id)
                 .execute(&state.db)
@@ -244,7 +244,7 @@ async fn create(
         }
 
         let row: Option<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT status, CAST(results AS CHAR), ceir_order_id, status_note FROM orders WHERE order_id = ?"
+            "SELECT status, results::text, ceir_order_id, status_note FROM orders WHERE order_id = $1"
         )
         .bind(&order_id)
         .fetch_optional(&state.db)
@@ -262,7 +262,7 @@ async fn create(
             }
         }
 
-        let (balance_after,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = ?")
+        let (balance_after,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = $1")
             .bind(user.id)
             .fetch_one(&state.db)
             .await
@@ -290,12 +290,12 @@ async fn create(
 
     // ── Payment via QRIS ───────────────────────────────────────────────
     let payment_id = crate::utils::id_generator::generate_payment_id();
-    let expires_at = Utc::now().naive_utc() + chrono::Duration::seconds(600);
+    let expires_at = Utc::now() + chrono::Duration::seconds(600);
 
     let mut tx = state.db.begin().await?;
 
     sqlx::query(
-        "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, unit_price, warranty_days) VALUES (?, ?, ?, ?, ?, ?, 'QRIS', 'PENDING_PAYMENT', ?, ?)"
+        "INSERT INTO orders (order_id, user_id, service_id, service_name, imei_list, total_price, payment_method, status, unit_price, warranty_days) VALUES ($1, $2, $3, $4, ($5::text)::jsonb, ($6::float8)::numeric, 'QRIS', 'PENDING_PAYMENT', ($7::float8)::numeric, $8)"
     )
     .bind(&order_id)
     .bind(user.id)
@@ -309,7 +309,7 @@ async fn create(
     .await?;
 
     sqlx::query(
-        "INSERT INTO payments (payment_id, order_id, amount, fee, total_amount, status, expires_at) VALUES (?, ?, ?, 0, ?, 'MENUNGGU', ?)"
+        "INSERT INTO payments (payment_id, order_id, amount, fee, total_amount, status, expires_at) VALUES ($1, $2, ($3::float8)::numeric, 0, ($4::float8)::numeric, 'MENUNGGU', $5)"
     )
     .bind(&payment_id)
     .bind(&order_id)
@@ -335,7 +335,7 @@ async fn create(
             qr_image = result.qr_image.clone().unwrap_or_default();
             qris_url = result.qris_url.clone().unwrap_or_default();
 
-            sqlx::query("UPDATE payments SET qris_id = ?, trx_id = ?, qr_image = ?, qris_url = ? WHERE payment_id = ?")
+            sqlx::query("UPDATE payments SET qris_id = $1, trx_id = $2, qr_image = $3, qris_url = $4 WHERE payment_id = $5")
                 .bind(&qris_id)
                 .bind(&trx_id)
                 .bind(&qr_image)
@@ -360,7 +360,7 @@ async fn create(
         "qrImage": qr_image,
         "qrisUrl": qris_url,
         "gopayApiUrl": state.config.gopay_api_url,
-        "expiresAt": expires_at.and_utc().to_rfc3339(),
+        "expiresAt": expires_at.to_rfc3339(),
         "serviceName": service.service_name,
     })))
 }
@@ -372,12 +372,12 @@ async fn list(
     Extension(user): Extension<CurrentUser>,
 ) -> AppResult<Json<serde_json::Value>> {
     let rows: Vec<OrderListRow> = sqlx::query_as(
-        r#"SELECT o.order_id, o.service_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price,
-                  o.payment_method, o.status, o.ceir_order_id, CAST(o.results AS CHAR) as results, o.is_direct_order, o.created_at, o.completed_at,
+        r#"SELECT o.order_id, o.service_id, o.service_name, o.imei_list::text as imei_list, o.total_price::text as total_price,
+                  o.payment_method, o.status, o.ceir_order_id, o.results::text as results, o.is_direct_order, o.created_at, o.completed_at,
                   p.payment_id, p.status AS payment_status, p.payment_type, p.qris_id
            FROM orders o
            LEFT JOIN payments p ON p.order_id = o.order_id
-           WHERE o.user_id = ?
+           WHERE o.user_id = $1
            ORDER BY o.created_at DESC
            LIMIT 50"#,
     )
@@ -412,8 +412,8 @@ async fn list(
             "qrisId": o.qris_id,
             "results": results,
             "isDirectOrder": o.is_direct_order,
-            "createdAt": o.created_at.and_utc().to_rfc3339(),
-            "completedAt": o.completed_at.map(|d| d.and_utc().to_rfc3339()),
+            "createdAt": o.created_at.to_rfc3339(),
+            "completedAt": o.completed_at.map(|d| d.to_rfc3339()),
         })
     }).collect();
 
@@ -449,17 +449,21 @@ async fn history(
 
     let mut where_clause = format!("o.user_id = {} AND {}", user.id, name_cond);
     let mut bind_values: Vec<String> = Vec::new();
+    let mut param_idx = 1usize;
 
     if let Some(ref search) = q.search {
         if !search.is_empty() {
-            where_clause.push_str(" AND (o.order_id LIKE ? OR o.service_name LIKE ?)");
+            let p1 = param_idx;
+            let p2 = param_idx + 1;
+            param_idx += 2;
+            where_clause.push_str(&format!(" AND (o.order_id ILIKE ${p1} OR o.service_name ILIKE ${p2})"));
             bind_values.push(format!("%{search}%"));
             bind_values.push(format!("%{search}%"));
         }
     }
     if let Some(ref status) = q.status {
         if !status.is_empty() {
-            where_clause.push_str(" AND o.status = ?");
+            where_clause.push_str(&format!(" AND o.status = ${}", param_idx));
             bind_values.push(status.clone());
         }
     }
@@ -477,10 +481,10 @@ async fn history(
 
     // Fetch rows
     let data_sql = format!(
-        r#"SELECT o.order_id, o.service_id, o.service_name, CAST(o.imei_list AS CHAR) as imei_list, CAST(o.total_price AS CHAR) as total_price,
+        r#"SELECT o.order_id, o.service_id, o.service_name, o.imei_list::text as imei_list, o.total_price::text as total_price,
                   o.payment_method, o.status, o.dhru_order_id, o.ceir_order_id, o.roamer_months, o.status_note,
-                  CAST(o.unit_price AS CHAR) as unit_price, o.admin_note, o.is_manual_order, o.is_direct_order,
-                  o.created_at, o.updated_at, o.completed_at, CAST(o.results AS CHAR) as results,
+                  o.unit_price::text as unit_price, o.admin_note, o.is_manual_order, o.is_direct_order,
+                  o.created_at, o.updated_at, o.completed_at, o.results::text as results,
                   p.payment_id, p.payment_type, p.status AS payment_status, p.confirmed_at
            FROM orders o
            LEFT JOIN services s ON s.service_id = o.service_id
@@ -525,10 +529,10 @@ async fn history(
             "paymentId": r.payment_id,
             "paymentType": payment_type,
             "paymentStatus": payment_status,
-            "confirmedAt": r.confirmed_at.map(|d| d.and_utc().to_rfc3339()),
-            "completedAt": r.completed_at.map(|d| d.and_utc().to_rfc3339()),
-            "createdAt": r.created_at.and_utc().to_rfc3339(),
-            "updatedAt": r.updated_at.and_utc().to_rfc3339(),
+            "confirmedAt": r.confirmed_at.map(|d| d.to_rfc3339()),
+            "completedAt": r.completed_at.map(|d| d.to_rfc3339()),
+            "createdAt": r.created_at.to_rfc3339(),
+            "updatedAt": r.updated_at.to_rfc3339(),
             "results": results,
             "isDirectOrder": r.is_direct_order,
             "adminNote": r.admin_note,
@@ -595,11 +599,11 @@ async fn refresh_status(
     Path(order_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let row: Option<RefreshRow> = sqlx::query_as(
-        r#"SELECT o.order_id, o.service_id, o.user_id, o.status, o.ceir_order_id, o.roamer_months, o.status_note, o.admin_note, CAST(o.results AS CHAR) as results,
+        r#"SELECT o.order_id, o.service_id, o.user_id, o.status, o.ceir_order_id, o.roamer_months, o.status_note, o.admin_note, o.results::text as results,
                   s.api_provider, s.api_type
            FROM orders o
            LEFT JOIN services s ON s.service_id = o.service_id
-           WHERE o.order_id = ? AND o.user_id = ?
+           WHERE o.order_id = $1 AND o.user_id = $2
            LIMIT 1"#,
     )
     .bind(&order_id)
@@ -659,9 +663,9 @@ async fn refresh_status(
                 });
 
                 if new_status != order.status || remote.get("result_payload").map(|v| !v.is_null()).unwrap_or(false) {
-                    let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+                    let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
                     sqlx::query(&format!(
-                        "UPDATE orders SET status = ?, status_note = ?, results = ?, completed_at = COALESCE(completed_at, {}) WHERE order_id = ?",
+                        "UPDATE orders SET status = $1, status_note = $2, results = ($3::text)::jsonb, completed_at = COALESCE(completed_at, {}) WHERE order_id = $4",
                         completed
                     ))
                     .bind(new_status)
@@ -706,9 +710,9 @@ async fn refresh_status(
             let admin_note = ceir_status.get("admin_note").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
 
             if new_status != order.status || Some(status_note.to_string()) != order.status_note || admin_note.is_some() {
-                let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+                let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
                 sqlx::query(&format!(
-                    "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), completed_at = {} WHERE order_id = ?",
+                    "UPDATE orders SET status = $1, status_note = $2, admin_note = COALESCE($3, admin_note), completed_at = {} WHERE order_id = $4",
                     completed
                 ))
                 .bind(&new_status)
@@ -766,7 +770,7 @@ async fn refresh_status(
 
             if result.is_some() && order.results.is_none() {
                 sqlx::query(
-                    "UPDATE orders SET results = ?, status = 'SUCCESS', completed_at = UTC_TIMESTAMP() WHERE order_id = ?"
+                    "UPDATE orders SET results = ($1::text)::jsonb, status = 'SUCCESS', completed_at = NOW() WHERE order_id = $2"
                 )
                 .bind(serde_json::to_string(&ceir_status).unwrap_or_default())
                 .bind(&order_id)
@@ -824,8 +828,8 @@ struct OrderListRow {
     ceir_order_id: Option<String>,
     results: Option<String>,
     is_direct_order: bool,
-    created_at: NaiveDateTime,
-    completed_at: Option<NaiveDateTime>,
+    created_at: DateTime<Utc>,
+    completed_at: Option<DateTime<Utc>>,
     payment_id: Option<String>,
     payment_status: Option<String>,
     payment_type: Option<String>,
@@ -843,20 +847,20 @@ struct HistoryRow {
     status: String,
     dhru_order_id: Option<String>,
     ceir_order_id: Option<String>,
-    roamer_months: Option<i8>,
+    roamer_months: Option<i16>,
     status_note: Option<String>,
     unit_price: Option<String>,
     admin_note: Option<String>,
     is_manual_order: bool,
     is_direct_order: bool,
-    created_at: NaiveDateTime,
-    updated_at: NaiveDateTime,
-    completed_at: Option<NaiveDateTime>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    completed_at: Option<DateTime<Utc>>,
     results: Option<String>,
     payment_id: Option<String>,
     payment_type: Option<String>,
     payment_status: Option<String>,
-    confirmed_at: Option<NaiveDateTime>,
+    confirmed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -866,7 +870,7 @@ struct RefreshRow {
     user_id: i32,
     status: String,
     ceir_order_id: Option<String>,
-    roamer_months: Option<i8>,
+    roamer_months: Option<i16>,
     status_note: Option<String>,
     admin_note: Option<String>,
     results: Option<String>,

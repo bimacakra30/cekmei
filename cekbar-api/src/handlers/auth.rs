@@ -7,16 +7,14 @@ use axum::{
     routing::{get, post},
     Extension,
 };
-use axum_extra::extract::cookie::{Cookie, SameSite};
-use chrono::{NaiveDateTime, Utc};
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::AppState;
 use crate::error::{AppError, AppResult};
-use crate::middleware::auth::{create_token, CurrentUser, Claims};
-use crate::middleware::rate_limit::RateLimiter;
-use crate::models::user::{UserRole, UserStatus};
+use crate::middleware::auth::{create_token, CurrentUser};
+use crate::models::user::UserRole;
 use crate::utils::crypto::{generate_otp, generate_token};
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -57,9 +55,8 @@ async fn login(
 
     let user = sqlx::query_as::<_, UserRow>(
         "SELECT id, nama, username, email, no_hp, password, role, status, email_verified
-         FROM users WHERE username = ? OR email = ? LIMIT 1"
+         FROM users WHERE LOWER(username) = $1 OR LOWER(email) = $1 LIMIT 1"
     )
-    .bind(&login_val)
     .bind(&login_lower)
     .fetch_optional(&state.db)
     .await?;
@@ -86,7 +83,7 @@ async fn login(
     }
 
     // Update last_login_at
-    sqlx::query("UPDATE users SET last_login_at = NOW() WHERE id = ?")
+    sqlx::query("UPDATE users SET last_login_at = NOW() WHERE id = $1")
         .bind(user.id)
         .execute(&state.db)
         .await?;
@@ -172,7 +169,7 @@ async fn register(
 
     // Check existing verified user
     let existing: Option<(i32,)> = sqlx::query_as(
-        "SELECT id FROM users WHERE (email = ? AND email_verified = true) OR username = ? OR (no_hp = ? AND email_verified = true) LIMIT 1"
+        "SELECT id FROM users WHERE (LOWER(email) = $1 AND email_verified = true) OR LOWER(username) = LOWER($2) OR (no_hp = $3 AND email_verified = true) LIMIT 1"
     )
     .bind(&email)
     .bind(&username)
@@ -185,7 +182,7 @@ async fn register(
     }
 
     // Delete unverified users with same email
-    sqlx::query("DELETE FROM users WHERE email = ? AND email_verified = false")
+    sqlx::query("DELETE FROM users WHERE LOWER(email) = $1 AND email_verified = false")
         .bind(&email)
         .execute(&state.db)
         .await?;
@@ -193,7 +190,7 @@ async fn register(
     let hashed = hash_password(&password)?;
 
     sqlx::query(
-        "INSERT INTO users (nama, username, email, no_hp, password, role, status, email_verified) VALUES (?, ?, ?, ?, ?, 'user', 'inactive', false)"
+        "INSERT INTO users (nama, username, email, no_hp, password, role, status, email_verified) VALUES ($1, $2, $3, $4, $5, 'user', 'inactive', false)"
     )
     .bind(&nama)
     .bind(&username)
@@ -204,15 +201,15 @@ async fn register(
     .await?;
 
     // Invalidate old OTPs
-    sqlx::query("UPDATE email_verifications SET used = true WHERE email = ? AND used = false")
+    sqlx::query("UPDATE email_verifications SET used = true WHERE LOWER(email) = $1 AND used = false")
         .bind(&email)
         .execute(&state.db)
         .await?;
 
     let otp = generate_otp();
-    let expires_at = Utc::now().naive_utc() + chrono::Duration::minutes(10);
+    let expires_at = Utc::now() + chrono::Duration::minutes(10);
 
-    sqlx::query("INSERT INTO email_verifications (email, otp, expires_at) VALUES (?, ?, ?)")
+    sqlx::query("INSERT INTO email_verifications (email, otp, expires_at) VALUES ($1, $2, $3)")
         .bind(&email)
         .bind(&otp)
         .bind(expires_at)
@@ -253,7 +250,7 @@ async fn me(
 
     // Cross-check DB for role/status/balance
     let db_user: Option<(String, String, i64)> = sqlx::query_as(
-        "SELECT role, status, balance FROM users WHERE id = ?"
+        "SELECT role, status, balance FROM users WHERE id = $1"
     )
     .bind(user.id)
     .fetch_optional(&state.db)
@@ -303,8 +300,8 @@ async fn verify_email(
         return Err(AppError::RateLimited);
     }
 
-    let record: Option<(i32, NaiveDateTime)> = sqlx::query_as(
-        "SELECT id, expires_at FROM email_verifications WHERE email = ? AND otp = ? AND used = false ORDER BY created_at DESC LIMIT 1"
+    let record: Option<(i32, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, expires_at FROM email_verifications WHERE LOWER(email) = $1 AND otp = $2 AND used = false ORDER BY created_at DESC LIMIT 1"
     )
     .bind(&email)
     .bind(&otp)
@@ -316,19 +313,19 @@ async fn verify_email(
         None => return Err(AppError::BadRequest("Kode verifikasi salah".into())),
     };
 
-    if Utc::now().naive_utc() > expires_at {
+    if Utc::now() > expires_at {
         return Err(AppError::BadRequest("Kode verifikasi sudah kadaluarsa. Silakan kirim ulang.".into()));
     }
 
     // Transaction: mark OTP used + activate user
     let mut tx = state.db.begin().await?;
 
-    sqlx::query("UPDATE email_verifications SET used = true WHERE id = ?")
+    sqlx::query("UPDATE email_verifications SET used = true WHERE id = $1")
         .bind(record_id)
         .execute(&mut *tx)
         .await?;
 
-    sqlx::query("UPDATE users SET email_verified = true, status = 'active' WHERE email = ?")
+    sqlx::query("UPDATE users SET email_verified = true, status = 'active' WHERE LOWER(email) = $1")
         .bind(&email)
         .execute(&mut *tx)
         .await?;
@@ -360,7 +357,7 @@ async fn resend_otp(
 
     // Check user exists and not verified
     let user: Option<(i32, bool)> = sqlx::query_as(
-        "SELECT id, email_verified FROM users WHERE email = ?"
+        "SELECT id, email_verified FROM users WHERE LOWER(email) = $1"
     )
     .bind(&email)
     .fetch_optional(&state.db)
@@ -374,30 +371,30 @@ async fn resend_otp(
     }
 
     // 60-second cooldown
-    let last_otp: Option<(NaiveDateTime,)> = sqlx::query_as(
-        "SELECT created_at FROM email_verifications WHERE email = ? AND used = false ORDER BY created_at DESC LIMIT 1"
+    let last_otp: Option<(DateTime<Utc>,)> = sqlx::query_as(
+        "SELECT created_at FROM email_verifications WHERE LOWER(email) = $1 AND used = false ORDER BY created_at DESC LIMIT 1"
     )
     .bind(&email)
     .fetch_optional(&state.db)
     .await?;
 
     if let Some((created_at,)) = last_otp {
-        let elapsed = (Utc::now().naive_utc() - created_at).num_seconds();
+        let elapsed = (Utc::now() - created_at).num_seconds();
         if elapsed < 60 {
             return Err(AppError::BadRequest("Tunggu 60 detik sebelum mengirim ulang".into()));
         }
     }
 
     // Invalidate old OTPs
-    sqlx::query("UPDATE email_verifications SET used = true WHERE email = ? AND used = false")
+    sqlx::query("UPDATE email_verifications SET used = true WHERE LOWER(email) = $1 AND used = false")
         .bind(&email)
         .execute(&state.db)
         .await?;
 
     let otp = generate_otp();
-    let expires_at = Utc::now().naive_utc() + chrono::Duration::minutes(10);
+    let expires_at = Utc::now() + chrono::Duration::minutes(10);
 
-    sqlx::query("INSERT INTO email_verifications (email, otp, expires_at) VALUES (?, ?, ?)")
+    sqlx::query("INSERT INTO email_verifications (email, otp, expires_at) VALUES ($1, $2, $3)")
         .bind(&email)
         .bind(&otp)
         .bind(expires_at)
@@ -435,7 +432,7 @@ async fn forgot_password(
 
     let generic_msg = json!({ "message": "Jika email terdaftar, link reset password telah dikirim" });
 
-    let user: Option<(i32,)> = sqlx::query_as("SELECT id FROM users WHERE email = ?")
+    let user: Option<(i32,)> = sqlx::query_as("SELECT id FROM users WHERE LOWER(email) = $1")
         .bind(&email)
         .fetch_optional(&state.db)
         .await?;
@@ -445,15 +442,15 @@ async fn forgot_password(
     }
 
     // Invalidate old tokens
-    sqlx::query("UPDATE password_resets SET used = true WHERE email = ? AND used = false")
+    sqlx::query("UPDATE password_resets SET used = true WHERE LOWER(email) = $1 AND used = false")
         .bind(&email)
         .execute(&state.db)
         .await?;
 
     let token = generate_token(32);
-    let expires_at = Utc::now().naive_utc() + chrono::Duration::hours(1);
+    let expires_at = Utc::now() + chrono::Duration::hours(1);
 
-    sqlx::query("INSERT INTO password_resets (email, token, expires_at) VALUES (?, ?, ?)")
+    sqlx::query("INSERT INTO password_resets (email, token, expires_at) VALUES ($1, $2, $3)")
         .bind(&email)
         .bind(&token)
         .bind(expires_at)
@@ -494,8 +491,8 @@ async fn reset_password(
         return Err(AppError::BadRequest("Konfirmasi password tidak cocok".into()));
     }
 
-    let record: Option<(i32, String, bool, NaiveDateTime)> = sqlx::query_as(
-        "SELECT id, email, used, expires_at FROM password_resets WHERE token = ?"
+    let record: Option<(i32, String, bool, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, email, used, expires_at FROM password_resets WHERE token = $1"
     )
     .bind(&body.token)
     .fetch_optional(&state.db)
@@ -510,7 +507,7 @@ async fn reset_password(
         return Err(AppError::BadRequest("Token sudah digunakan".into()));
     }
 
-    if Utc::now().naive_utc() > expires_at {
+    if Utc::now() > expires_at {
         return Err(AppError::BadRequest("Token sudah kadaluarsa. Silakan minta reset password ulang.".into()));
     }
 
@@ -518,13 +515,13 @@ async fn reset_password(
 
     let mut tx = state.db.begin().await?;
 
-    sqlx::query("UPDATE users SET password = ? WHERE email = ?")
+    sqlx::query("UPDATE users SET password = $1 WHERE LOWER(email) = LOWER($2)")
         .bind(&hashed)
         .bind(&email)
         .execute(&mut *tx)
         .await?;
 
-    sqlx::query("UPDATE password_resets SET used = true WHERE id = ?")
+    sqlx::query("UPDATE password_resets SET used = true WHERE id = $1")
         .bind(record_id)
         .execute(&mut *tx)
         .await?;

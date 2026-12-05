@@ -1,6 +1,6 @@
 use serde::Serialize;
 use sqlx::FromRow;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Utc};
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct EmailVerification {
@@ -8,7 +8,7 @@ pub struct EmailVerification {
     pub email: String,
     pub otp: String,
     pub used: bool,
-    pub expires_at: NaiveDateTime,
-    pub created_at: NaiveDateTime,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 

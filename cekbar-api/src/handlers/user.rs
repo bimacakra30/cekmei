@@ -18,8 +18,8 @@ async fn get_profile(
     State(state): State<Arc<AppState>>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
-    let row: Option<(i32, String, String, String, String, String, chrono::NaiveDateTime, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
-        "SELECT id, nama, username, email, no_hp, role, created_at, last_login_at FROM users WHERE id = ? LIMIT 1"
+    let row: Option<(i32, String, String, String, String, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT id, nama, username, email, no_hp, role, created_at, last_login_at FROM users WHERE id = $1 LIMIT 1"
     )
     .bind(user.id)
     .fetch_optional(&state.db)
@@ -78,7 +78,7 @@ async fn update_profile(
 
     // Check email not changed
     let current_email: Option<(String,)> = sqlx::query_as(
-        "SELECT email FROM users WHERE id = ? LIMIT 1"
+        "SELECT email FROM users WHERE id = $1 LIMIT 1"
     )
     .bind(user.id)
     .fetch_optional(&state.db)
@@ -92,7 +92,7 @@ async fn update_profile(
 
     // Check email uniqueness
     let dup_email: Option<(i32,)> = sqlx::query_as(
-        "SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1"
+        "SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND id != $2 LIMIT 1"
     )
     .bind(email)
     .bind(user.id)
@@ -104,7 +104,7 @@ async fn update_profile(
 
     // Check phone uniqueness
     let dup_phone: Option<(i32,)> = sqlx::query_as(
-        "SELECT id FROM users WHERE no_hp = ? AND id != ? LIMIT 1"
+        "SELECT id FROM users WHERE no_hp = $1 AND id != $2 LIMIT 1"
     )
     .bind(&phone_digits)
     .bind(user.id)
@@ -114,7 +114,7 @@ async fn update_profile(
         return Err(AppError::Conflict("Nomor HP sudah digunakan akun lain".into()));
     }
 
-    sqlx::query("UPDATE users SET nama = ?, email = ?, no_hp = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET nama = $1, email = $2, no_hp = $3 WHERE id = $4")
         .bind(nama)
         .bind(email)
         .bind(&phone_digits)
@@ -124,7 +124,7 @@ async fn update_profile(
 
     // Return updated user
     let row: Option<(i32, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT id, nama, username, email, no_hp, role FROM users WHERE id = ? LIMIT 1"
+        "SELECT id, nama, username, email, no_hp, role FROM users WHERE id = $1 LIMIT 1"
     )
     .bind(user.id)
     .fetch_optional(&state.db)
@@ -174,7 +174,7 @@ async fn change_password(
     }
 
     let row: Option<(String,)> = sqlx::query_as(
-        "SELECT password FROM users WHERE id = ? LIMIT 1"
+        "SELECT password FROM users WHERE id = $1 LIMIT 1"
     )
     .bind(user.id)
     .fetch_optional(&state.db)
@@ -191,7 +191,7 @@ async fn change_password(
     let new_hash = crate::middleware::auth::hash_password(&body.new_password)
         .map_err(|e| AppError::Internal(format!("Hash error: {}", e)))?;
 
-    sqlx::query("UPDATE users SET password = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET password = $1 WHERE id = $2")
         .bind(&new_hash)
         .bind(user.id)
         .execute(&state.db)

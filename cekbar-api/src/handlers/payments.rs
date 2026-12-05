@@ -29,14 +29,14 @@ async fn get_payment(
     Path(payment_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let row: Option<PaymentDetailRow> = sqlx::query_as(
-        r#"SELECT p.payment_id, p.order_id, CAST(p.amount AS CHAR) as amount, CAST(p.fee AS CHAR) as fee, CAST(p.total_amount AS CHAR) as total_amount,
+        r#"SELECT p.payment_id, p.order_id, p.amount::text as amount, p.fee::text as fee, p.total_amount::text as total_amount,
                   p.qris_id, p.trx_id, p.qr_image, p.qris_url,
                   p.gopay_transaction_id, p.payer_issuer, p.payment_type,
                   p.status, p.confirmed_at, p.expires_at, p.created_at,
                   o.service_name, o.user_id
            FROM payments p
            JOIN orders o ON o.order_id = p.order_id
-           WHERE p.payment_id = ?"#,
+           WHERE p.payment_id = $1"#,
     )
     .bind(&payment_id)
     .fetch_optional(&state.db)
@@ -55,12 +55,12 @@ async fn get_payment(
     let mut status = p.status.clone();
     if status == "MENUNGGU" {
         if let Some(ref expires) = p.expires_at {
-            if Utc::now().naive_utc() > *expires {
-                sqlx::query("UPDATE payments SET status = 'KADALUARSA' WHERE payment_id = ? AND status = 'MENUNGGU'")
+            if Utc::now() > *expires {
+                sqlx::query("UPDATE payments SET status = 'KADALUARSA' WHERE payment_id = $1 AND status = 'MENUNGGU'")
                     .bind(&payment_id)
                     .execute(&state.db)
                     .await?;
-                sqlx::query("UPDATE orders SET status = 'EXPIRED' WHERE order_id = ? AND status = 'PENDING_PAYMENT'")
+                sqlx::query("UPDATE orders SET status = 'EXPIRED' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'")
                     .bind(&p.order_id)
                     .execute(&state.db)
                     .await?;
@@ -77,9 +77,9 @@ async fn get_payment(
         "fee": p.fee.parse::<f64>().unwrap_or(0.0),
         "totalAmount": p.total_amount.parse::<f64>().unwrap_or(0.0),
         "status": status,
-        "createdAt": p.created_at.and_utc().to_rfc3339(),
-        "expiresAt": p.expires_at.map(|dt| dt.and_utc().to_rfc3339()),
-        "confirmedAt": p.confirmed_at.map(|dt| dt.and_utc().to_rfc3339()),
+        "createdAt": p.created_at.to_rfc3339(),
+        "expiresAt": p.expires_at.map(|dt| dt.to_rfc3339()),
+        "confirmedAt": p.confirmed_at.map(|dt| dt.to_rfc3339()),
         "qrisId": p.qris_id.as_deref().unwrap_or(""),
         "trxId": p.trx_id.as_deref().unwrap_or(""),
         "qrImage": p.qr_image.as_deref().unwrap_or(""),
@@ -102,7 +102,7 @@ async fn sse_proxy(
         r#"SELECT p.qris_id, p.status, o.user_id
            FROM payments p
            JOIN orders o ON o.order_id = p.order_id
-           WHERE p.payment_id = ?"#,
+           WHERE p.payment_id = $1"#,
     )
     .bind(&payment_id)
     .fetch_optional(&state.db)
@@ -172,7 +172,7 @@ async fn sync_payment(
                   o.user_id, o.order_id AS o_order_id
            FROM payments p
            JOIN orders o ON o.order_id = p.order_id
-           WHERE p.payment_id = ?"#,
+           WHERE p.payment_id = $1"#,
     )
     .bind(&payment_id)
     .fetch_optional(&state.db)
@@ -203,11 +203,11 @@ async fn sync_payment(
             let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
 
             if qr_status == "EXPIRED" {
-                sqlx::query("UPDATE payments SET status = 'KADALUARSA' WHERE payment_id = ? AND status = 'MENUNGGU'")
+                sqlx::query("UPDATE payments SET status = 'KADALUARSA' WHERE payment_id = $1 AND status = 'MENUNGGU'")
                     .bind(&payment_id)
                     .execute(&state.db)
                     .await?;
-                sqlx::query("UPDATE orders SET status = 'EXPIRED' WHERE order_id = ? AND status = 'PENDING_PAYMENT'")
+                sqlx::query("UPDATE orders SET status = 'EXPIRED' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'")
                     .bind(&p.order_id)
                     .execute(&state.db)
                     .await?;
@@ -225,7 +225,7 @@ async fn sync_payment(
     }
 
     // Mark as LUNAS (atomic guard so concurrent webhook + sync_payment cannot double-process)
-    let update_res = sqlx::query("UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS' WHERE payment_id = ? AND status = 'MENUNGGU'")
+    let update_res = sqlx::query("UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS' WHERE payment_id = $1 AND status = 'MENUNGGU'")
         .bind(&payment_id)
         .execute(&state.db)
         .await?;
@@ -234,7 +234,7 @@ async fn sync_payment(
         return Ok(Json(json!({ "status": "LUNAS", "synced": false, "message": "Status sudah final" })));
     }
 
-    sqlx::query("UPDATE orders SET status = 'PENDING' WHERE order_id = ? AND status = 'PENDING_PAYMENT'")
+    sqlx::query("UPDATE orders SET status = 'PENDING' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'")
         .bind(&p.order_id)
         .execute(&state.db)
         .await?;
@@ -244,7 +244,7 @@ async fn sync_payment(
         Ok(_) => (true, None),
         Err(e) => {
             let msg = e.to_string();
-            let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+            let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
                 .bind(&msg[..msg.len().min(255)])
                 .bind(&p.order_id)
                 .execute(&state.db)
@@ -279,9 +279,9 @@ struct PaymentDetailRow {
     payer_issuer: Option<String>,
     payment_type: Option<String>,
     status: String,
-    confirmed_at: Option<chrono::NaiveDateTime>,
-    expires_at: Option<chrono::NaiveDateTime>,
-    created_at: chrono::NaiveDateTime,
+    confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: chrono::DateTime<chrono::Utc>,
     service_name: String,
     user_id: i32,
 }

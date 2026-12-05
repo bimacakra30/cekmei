@@ -8,7 +8,7 @@ pub async fn process_order_after_payment(
     order_id: &str,
 ) -> AppResult<()> {
     let order: Option<OrderRow> = sqlx::query_as(
-        "SELECT order_id, service_id, service_name, CAST(imei_list AS CHAR) as imei_list, status, ceir_order_id FROM orders WHERE order_id = ?"
+        "SELECT order_id, service_id, service_name, imei_list::text as imei_list, status, ceir_order_id FROM orders WHERE order_id = $1"
     )
     .bind(order_id)
     .fetch_optional(&state.db)
@@ -33,7 +33,7 @@ pub async fn process_order_after_payment(
     }
 
     let service: Option<ServiceInfo> = sqlx::query_as(
-        "SELECT api_provider, api_service_id, api_type FROM services WHERE service_id = ? LIMIT 1"
+        "SELECT api_provider, api_service_id, api_type FROM services WHERE service_id = $1 LIMIT 1"
     )
     .bind(&order.service_id)
     .fetch_optional(&state.db)
@@ -47,7 +47,7 @@ pub async fn process_order_after_payment(
     // Manual order
     if api_provider == "manual" {
         sqlx::query(
-            "UPDATE orders SET status = 'PENDING', is_manual_order = true, status_note = 'Menunggu diproses oleh admin' WHERE order_id = ?"
+            "UPDATE orders SET status = 'PENDING', is_manual_order = true, status_note = 'Menunggu diproses oleh admin' WHERE order_id = $1"
         )
         .bind(order_id)
         .execute(&state.db)
@@ -57,8 +57,8 @@ pub async fn process_order_after_payment(
 
         // Telegram notification
         let user_info: Option<(String, String, String, String)> = sqlx::query_as(
-            "SELECT u.username, u.role, o.payment_method, CAST(o.total_price AS CHAR) \
-             FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = ? LIMIT 1"
+            "SELECT u.username, u.role, o.payment_method, o.total_price::text \
+             FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = $1 LIMIT 1"
         )
         .bind(order_id)
         .fetch_optional(&state.db)
@@ -105,7 +105,7 @@ pub async fn process_order_after_payment(
         }
 
         let claim = sqlx::query(
-            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = $1 AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
         )
         .bind(order_id)
         .execute(&state.db)
@@ -177,7 +177,7 @@ pub async fn process_order_after_payment(
                             None
                         };
                         sqlx::query(
-                            "UPDATE orders SET status = 'SUCCESS', ceir_order_id = ?, results = ?, status_note = COALESCE(?, status_note), completed_at = UTC_TIMESTAMP() WHERE order_id = ?"
+                            "UPDATE orders SET status = 'SUCCESS', ceir_order_id = $1, results = ($2::text)::jsonb, status_note = COALESCE($3, status_note), completed_at = NOW() WHERE order_id = $4"
                         )
                         .bind(&stored_remote_id)
                         .bind(serde_json::to_string(&envelope).unwrap_or_default())
@@ -201,7 +201,7 @@ pub async fn process_order_after_payment(
                             .take(255)
                             .collect();
                         sqlx::query(
-                            "UPDATE orders SET status = 'FAILED', ceir_order_id = NULLIF(?, ''), status_note = ?, results = ? WHERE order_id = ?"
+                            "UPDATE orders SET status = 'FAILED', ceir_order_id = NULLIF($1, ''), status_note = $2, results = ($3::text)::jsonb WHERE order_id = $4"
                         )
                         .bind(&stored_remote_id)
                         .bind(&reason)
@@ -222,7 +222,7 @@ pub async fn process_order_after_payment(
                             .take(255)
                             .collect();
                         sqlx::query(
-                            "UPDATE orders SET status = 'PROCESSING', ceir_order_id = ?, status_note = ?, results = ? WHERE order_id = ?"
+                            "UPDATE orders SET status = 'PROCESSING', ceir_order_id = $1, status_note = $2, results = ($3::text)::jsonb WHERE order_id = $4"
                         )
                         .bind(&stored_remote_id)
                         .bind(&note)
@@ -241,7 +241,7 @@ pub async fn process_order_after_payment(
             }
             Err(e) => {
                 let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
-                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ?, results = ? WHERE order_id = ?")
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1, results = ($2::text)::jsonb WHERE order_id = $3")
                     .bind(&msg)
                     .bind(json_err(&e.to_string()))
                     .bind(order_id)
@@ -265,7 +265,7 @@ pub async fn process_order_after_payment(
     // CEIR check
     if api_type == "ceir" {
         let claim = sqlx::query(
-            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = $1 AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
         )
         .bind(order_id)
         .execute(&state.db)
@@ -301,7 +301,7 @@ pub async fn process_order_after_payment(
                     }
                 }
                 sqlx::query(
-                    "UPDATE orders SET status = 'SUCCESS', ceir_order_id = ?, results = ?, completed_at = UTC_TIMESTAMP() WHERE order_id = ?"
+                    "UPDATE orders SET status = 'SUCCESS', ceir_order_id = $1, results = ($2::text)::jsonb, completed_at = NOW() WHERE order_id = $3"
                 )
                 .bind(&ceir_order_id)
                 .bind(serde_json::to_string(&stored).unwrap_or_default())
@@ -315,7 +315,7 @@ pub async fn process_order_after_payment(
             }
             Err(e) => {
                 let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
-                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ?, results = ? WHERE order_id = ?")
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1, results = ($2::text)::jsonb WHERE order_id = $3")
                     .bind(&msg)
                     .bind(json_err(&e.to_string()))
                     .bind(order_id)
@@ -336,7 +336,7 @@ pub async fn process_order_after_payment(
         }
 
         let claim = sqlx::query(
-            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = $1 AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
         )
         .bind(order_id)
         .execute(&state.db)
@@ -359,7 +359,7 @@ pub async fn process_order_after_payment(
             Ok(list) => list,
             Err(e) => {
                 let msg = format!("Gagal cek Layanan Server: {}", e);
-                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
                     .bind(&msg[..msg.len().min(255)])
                     .bind(order_id)
                     .execute(&state.db)
@@ -392,7 +392,7 @@ pub async fn process_order_after_payment(
                     .unwrap_or(0.0),
             ),
             None => {
-                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = 'Layanan Server sedang tidak tersedia di provider' WHERE order_id = ?")
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = 'Layanan Server sedang tidak tersedia di provider' WHERE order_id = $1")
                     .bind(order_id)
                     .execute(&state.db)
                     .await?;
@@ -402,7 +402,7 @@ pub async fn process_order_after_payment(
 
         // Keep local buy_price in sync if provider price changed
         if cost > 0.0 {
-            let _ = sqlx::query("UPDATE services SET buy_price = ?, last_synced_at = NOW() WHERE service_id = ?")
+            let _ = sqlx::query("UPDATE services SET buy_price = ($1::float8)::numeric, last_synced_at = NOW() WHERE service_id = $2")
                 .bind(cost)
                 .bind(&order.service_id)
                 .execute(&state.db)
@@ -421,7 +421,7 @@ pub async fn process_order_after_payment(
                             .and_then(|v| v.as_str())
                             .unwrap_or("Gagal membuat order Layanan Server di provider");
                         let msg = format!("Gagal: {}", first_err);
-                        sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+                        sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
                             .bind(&msg[..msg.len().min(255)])
                             .bind(order_id)
                             .execute(&state.db)
@@ -448,10 +448,10 @@ pub async fn process_order_after_payment(
                 };
 
                 sqlx::query(
-                    "UPDATE orders SET ceir_order_id = ?, roamer_months = ?, unit_price = ?, status = 'PENDING', status_note = ? WHERE order_id = ?"
+                    "UPDATE orders SET ceir_order_id = $1, roamer_months = $2, unit_price = ($3::float8)::numeric, status = 'PENDING', status_note = $4 WHERE order_id = $5"
                 )
                 .bind(&ceir_order_id)
-                .bind(months)
+                .bind(months as i16)
                 .bind(cost)
                 .bind(note)
                 .bind(order_id)
@@ -464,7 +464,7 @@ pub async fn process_order_after_payment(
             }
             Err(e) => {
                 let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
-                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
                     .bind(&msg)
                     .bind(order_id)
                     .execute(&state.db)
@@ -487,12 +487,12 @@ fn json_err(msg: &str) -> String {
 
 /// Hitung & simpan masa garansi dari tanggal selesai order (`completed_at`).
 /// Memakai snapshot `orders.warranty_days` jika > 0, fallback ke `services.warranty_days`.
-pub async fn apply_warranty_on_success(db: &sqlx::MySqlPool, order_id: &str) -> Result<(), sqlx::Error> {
-    let row: Option<(i32, Option<i32>, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
+pub async fn apply_warranty_on_success(db: &sqlx::PgPool, order_id: &str) -> Result<(), sqlx::Error> {
+    let row: Option<(i32, Option<i32>, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
         "SELECT o.warranty_days, s.warranty_days, o.completed_at \
          FROM orders o \
          LEFT JOIN services s ON s.service_id = o.service_id \
-         WHERE o.order_id = ? AND o.status = 'SUCCESS' LIMIT 1",
+         WHERE o.order_id = $1 AND o.status = 'SUCCESS' LIMIT 1",
     )
     .bind(order_id)
     .fetch_optional(db)
@@ -509,10 +509,10 @@ pub async fn apply_warranty_on_success(db: &sqlx::MySqlPool, order_id: &str) -> 
     };
 
     if effective_days > 0 {
-        let base_time = completed_at.unwrap_or_else(|| chrono::Utc::now().naive_utc());
+        let base_time = completed_at.unwrap_or_else(chrono::Utc::now);
         let expires_at = base_time + chrono::Duration::days(effective_days as i64);
         sqlx::query(
-            "UPDATE orders SET warranty_days = ?, warranty_expires_at = ? WHERE order_id = ? AND status = 'SUCCESS'",
+            "UPDATE orders SET warranty_days = $1, warranty_expires_at = $2 WHERE order_id = $3 AND status = 'SUCCESS'",
         )
         .bind(effective_days)
         .bind(expires_at)
@@ -524,7 +524,7 @@ pub async fn apply_warranty_on_success(db: &sqlx::MySqlPool, order_id: &str) -> 
     Ok(())
 }
 
-async fn load_low_ceir_balance_threshold(db: &sqlx::MySqlPool) -> f64 {
+async fn load_low_ceir_balance_threshold(db: &sqlx::PgPool) -> f64 {
     sqlx::query_scalar::<_, String>(
         "SELECT value FROM system_settings WHERE key_name = 'low_ceir_balance_threshold' LIMIT 1",
     )
@@ -583,7 +583,7 @@ fn spawn_api_error_alert(state: &Arc<AppState>, order_id: &str, service_name: &s
     let err = error_msg.to_string();
     tokio::spawn(async move {
         let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT u.username, o.payment_method FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = ? LIMIT 1",
+            "SELECT u.username, o.payment_method FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = $1 LIMIT 1",
         )
         .bind(&oid)
         .fetch_optional(&st.db)

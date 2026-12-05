@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{middleware as axum_mw, Router};
-use sqlx::mysql::MySqlPoolOptions;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
@@ -38,7 +37,7 @@ pub struct OrderUpdateEvent {
 }
 
 pub struct AppState {
-    pub db: sqlx::MySqlPool,
+    pub db: db::Db,
     pub config: AppConfig,
     pub mailer: Mailer,
     pub ceirid: CeiridClient,
@@ -66,11 +65,11 @@ impl AppState {
             String,
             Option<String>,
             Option<String>,
-            Option<chrono::NaiveDateTime>,
+            Option<chrono::DateTime<chrono::Utc>>,
             Option<String>,
         )> = sqlx::query_as(
-            "SELECT user_id, status, status_note, admin_note, completed_at, CAST(results AS CHAR) \
-             FROM orders WHERE order_id = ? LIMIT 1",
+            "SELECT user_id, status, status_note, admin_note, completed_at, results::text \
+             FROM orders WHERE order_id = $1 LIMIT 1",
         )
         .bind(order_id)
         .fetch_optional(&self.db)
@@ -88,7 +87,7 @@ impl AppState {
                 status,
                 status_note,
                 admin_note,
-                completed_at: completed_at.map(|d| d.and_utc().to_rfc3339()),
+                completed_at: completed_at.map(|d| d.to_rfc3339()),
                 results,
                 refunded,
             });
@@ -106,9 +105,7 @@ async fn main() {
 
     let config = AppConfig::from_env();
 
-    let pool = MySqlPoolOptions::new()
-        .max_connections(10)
-        .connect(&config.database_url)
+    let pool = db::connect_pool(&config.database_url)
         .await
         .expect("Failed to connect to database");
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
-use chrono::{NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{MySql, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::error::{AppError, AppResult};
 use crate::utils::id_generator::{generate_adjust_id, generate_invoice_number, generate_topup_id};
@@ -25,7 +25,7 @@ pub fn map_service_category(category: Option<&str>, api_type: Option<&str>) -> &
 /// Atomically deduct balance from `users` inside an existing DB transaction
 /// and record a matching `ORDER_DEBIT` row in `wallet_transactions`.
 pub async fn debit_for_order_in_tx(
-    tx: &mut Transaction<'_, MySql>,
+    tx: &mut Transaction<'_, Postgres>,
     user_id: i32,
     amount: i64,
     order_id: &str,
@@ -37,7 +37,7 @@ pub async fn debit_for_order_in_tx(
         return Err(AppError::BadRequest("Nominal pemotongan saldo tidak valid".into()));
     }
 
-    let row: Option<(i64,)> = sqlx::query_as("SELECT balance FROM users WHERE id = ? FOR UPDATE")
+    let row: Option<(i64,)> = sqlx::query_as("SELECT balance FROM users WHERE id = $1 FOR UPDATE")
         .bind(user_id)
         .fetch_optional(&mut **tx)
         .await?;
@@ -50,7 +50,7 @@ pub async fn debit_for_order_in_tx(
         )));
     }
 
-    let upd = sqlx::query("UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?")
+    let upd = sqlx::query("UPDATE users SET balance = balance - $1 WHERE id = $2 AND balance >= $3")
         .bind(amount)
         .bind(user_id)
         .bind(amount)
@@ -66,7 +66,7 @@ pub async fn debit_for_order_in_tx(
     sqlx::query(
         r#"INSERT INTO wallet_transactions
            (user_id, type, direction, service_category, amount, balance_before, balance_after, reference_id, title, description)
-           VALUES (?, 'ORDER_DEBIT', 'DEBIT', ?, ?, ?, ?, ?, ?, ?)"#,
+           VALUES ($1, 'ORDER_DEBIT', 'DEBIT', $2, $3, $4, $5, $6, $7, $8)"#,
     )
     .bind(user_id)
     .bind(service_category)
@@ -87,7 +87,7 @@ pub async fn debit_for_order_in_tx(
 pub async fn confirm_topup_payment(
     state: &Arc<AppState>,
     topup_id: &str,
-    confirmed_at: NaiveDateTime,
+    confirmed_at: DateTime<Utc>,
     gopay_txn_id: Option<&str>,
     payer_issuer: Option<&str>,
 ) -> AppResult<bool> {
@@ -96,10 +96,10 @@ pub async fn confirm_topup_payment(
     let upd = sqlx::query(
         r#"UPDATE topups
            SET status = 'LUNAS',
-               confirmed_at = ?,
-               gopay_transaction_id = COALESCE(?, gopay_transaction_id),
-               payer_issuer = COALESCE(?, payer_issuer)
-           WHERE topup_id = ? AND status = 'MENUNGGU'"#,
+               confirmed_at = $1,
+               gopay_transaction_id = COALESCE($2, gopay_transaction_id),
+               payer_issuer = COALESCE($3, payer_issuer)
+           WHERE topup_id = $4 AND status = 'MENUNGGU'"#,
     )
     .bind(confirmed_at)
     .bind(gopay_txn_id)
@@ -114,7 +114,7 @@ pub async fn confirm_topup_payment(
     }
 
     let topup_row: Option<(i32, i64, String)> = sqlx::query_as(
-        "SELECT user_id, amount, invoice_number FROM topups WHERE topup_id = ? LIMIT 1",
+        "SELECT user_id, amount, invoice_number FROM topups WHERE topup_id = $1 LIMIT 1",
     )
     .bind(topup_id)
     .fetch_optional(&mut *tx)
@@ -128,7 +128,7 @@ pub async fn confirm_topup_payment(
         }
     };
 
-    let user_row: Option<(String, i64)> = sqlx::query_as("SELECT username, balance FROM users WHERE id = ? FOR UPDATE")
+    let user_row: Option<(String, i64)> = sqlx::query_as("SELECT username, balance FROM users WHERE id = $1 FOR UPDATE")
         .bind(user_id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -136,7 +136,7 @@ pub async fn confirm_topup_payment(
     let (username, balance_before) = user_row.ok_or_else(|| AppError::NotFound("User topup tidak ditemukan".into()))?;
     let balance_after = balance_before + amount;
 
-    sqlx::query("UPDATE users SET balance = balance + ? WHERE id = ?")
+    sqlx::query("UPDATE users SET balance = balance + $1 WHERE id = $2")
         .bind(amount)
         .bind(user_id)
         .execute(&mut *tx)
@@ -146,7 +146,7 @@ pub async fn confirm_topup_payment(
     sqlx::query(
         r#"INSERT INTO wallet_transactions
            (user_id, type, direction, service_category, amount, balance_before, balance_after, reference_id, title, description)
-           VALUES (?, 'TOPUP', 'CREDIT', 'TOPUP', ?, ?, ?, ?, 'Top Up Otomatis QRIS', ?)"#,
+           VALUES ($1, 'TOPUP', 'CREDIT', 'TOPUP', $2, $3, $4, $5, 'Top Up Otomatis QRIS', $6)"#,
     )
     .bind(user_id)
     .bind(amount)
@@ -190,12 +190,12 @@ pub async fn refund_order_if_needed(
 
     let order_row: Option<(i32, String, String, String, String, Option<String>, Option<String>)> =
         sqlx::query_as(
-            r#"SELECT o.user_id, CAST(o.total_price AS CHAR), o.payment_method, o.status, o.service_name,
+            r#"SELECT o.user_id, o.total_price::text, o.payment_method, o.status, o.service_name,
                       s.category, s.api_type
                FROM orders o
                LEFT JOIN services s ON s.service_id = o.service_id
-               WHERE o.order_id = ?
-               FOR UPDATE"#,
+               WHERE o.order_id = $1
+               FOR UPDATE OF o"#,
         )
         .bind(order_id)
         .fetch_optional(&mut *tx)
@@ -215,7 +215,7 @@ pub async fn refund_order_if_needed(
     }
 
     let already: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM wallet_transactions WHERE type = 'REFUND' AND reference_id = ?",
+        "SELECT COUNT(*) FROM wallet_transactions WHERE type = 'REFUND' AND reference_id = $1",
     )
     .bind(order_id)
     .fetch_one(&mut *tx)
@@ -232,7 +232,7 @@ pub async fn refund_order_if_needed(
         return Ok(false);
     }
 
-    let user_row: Option<(i64,)> = sqlx::query_as("SELECT balance FROM users WHERE id = ? FOR UPDATE")
+    let user_row: Option<(i64,)> = sqlx::query_as("SELECT balance FROM users WHERE id = $1 FOR UPDATE")
         .bind(user_id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -248,7 +248,7 @@ pub async fn refund_order_if_needed(
     let balance_after = balance_before + amount;
     let service_category = map_service_category(cat.as_deref(), api_type.as_deref());
 
-    sqlx::query("UPDATE users SET balance = balance + ? WHERE id = ?")
+    sqlx::query("UPDATE users SET balance = balance + $1 WHERE id = $2")
         .bind(amount)
         .bind(user_id)
         .execute(&mut *tx)
@@ -269,7 +269,7 @@ pub async fn refund_order_if_needed(
     sqlx::query(
         r#"INSERT INTO wallet_transactions
            (user_id, type, direction, service_category, amount, balance_before, balance_after, reference_id, title, description)
-           VALUES (?, 'REFUND', 'CREDIT', ?, ?, ?, ?, ?, ?, ?)"#,
+           VALUES ($1, 'REFUND', 'CREDIT', $2, $3, $4, $5, $6, $7, $8)"#,
     )
     .bind(user_id)
     .bind(service_category)
@@ -334,7 +334,7 @@ pub async fn admin_adjust_balance_with_source(
         return Err(AppError::BadRequest("Catatan penyesuaian saldo wajib diisi".into()));
     }
 
-    let admin_username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = ? LIMIT 1")
+    let admin_username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1 LIMIT 1")
         .bind(admin_user_id)
         .fetch_optional(&state.db)
         .await
@@ -345,21 +345,21 @@ pub async fn admin_adjust_balance_with_source(
     let mut tx = state.db.begin().await?;
 
     let user_row: Option<(String, i64)> = sqlx::query_as(
-        "SELECT username, balance FROM users WHERE id = ? FOR UPDATE",
+        "SELECT username, balance FROM users WHERE id = $1 FOR UPDATE",
     )
     .bind(target_user_id)
     .fetch_optional(&mut *tx)
     .await?;
 
     let (username, balance_before) = user_row.ok_or_else(|| AppError::NotFound("User tidak ditemukan".into()))?;
-    let now = Utc::now().naive_utc();
+    let now = Utc::now();
 
     if is_credit {
         let topup_id = generate_topup_id();
         let invoice_number = generate_invoice_number();
         let balance_after = balance_before + amount;
 
-        sqlx::query("UPDATE users SET balance = balance + ? WHERE id = ?")
+        sqlx::query("UPDATE users SET balance = balance + $1 WHERE id = $2")
             .bind(amount)
             .bind(target_user_id)
             .execute(&mut *tx)
@@ -368,7 +368,7 @@ pub async fn admin_adjust_balance_with_source(
         sqlx::query(
             r#"INSERT INTO topups
                (topup_id, invoice_number, user_id, method, amount, fee, total_amount, status, note, created_by, confirmed_at)
-               VALUES (?, ?, ?, 'MANUAL_ADMIN', ?, 0, ?, 'LUNAS', ?, ?, ?)"#,
+               VALUES ($1, $2, $3, 'MANUAL_ADMIN', $4, 0, $5, 'LUNAS', $6, $7, $8)"#,
         )
         .bind(&topup_id)
         .bind(&invoice_number)
@@ -389,7 +389,7 @@ pub async fn admin_adjust_balance_with_source(
         sqlx::query(
             r#"INSERT INTO wallet_transactions
                (user_id, type, direction, service_category, amount, balance_before, balance_after, reference_id, title, description, created_by)
-               VALUES (?, 'ADMIN_CREDIT', 'CREDIT', 'ADMIN', ?, ?, ?, ?, 'Top Up Manual Admin', ?, ?)"#,
+               VALUES ($1, 'ADMIN_CREDIT', 'CREDIT', 'ADMIN', $2, $3, $4, $5, 'Top Up Manual Admin', $6, $7)"#,
         )
         .bind(target_user_id)
         .bind(amount)
@@ -458,7 +458,7 @@ pub async fn admin_adjust_balance_with_source(
         let adjust_id = generate_adjust_id();
         let balance_after = balance_before - amount;
 
-        let upd = sqlx::query("UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?")
+        let upd = sqlx::query("UPDATE users SET balance = balance - $1 WHERE id = $2 AND balance >= $3")
             .bind(amount)
             .bind(target_user_id)
             .bind(amount)
@@ -478,7 +478,7 @@ pub async fn admin_adjust_balance_with_source(
         sqlx::query(
             r#"INSERT INTO wallet_transactions
                (user_id, type, direction, service_category, amount, balance_before, balance_after, reference_id, title, description, created_by)
-               VALUES (?, 'ADMIN_DEBIT', 'DEBIT', 'ADMIN', ?, ?, ?, ?, 'Penyesuaian Saldo Admin', ?, ?)"#,
+               VALUES ($1, 'ADMIN_DEBIT', 'DEBIT', 'ADMIN', $2, $3, $4, $5, 'Penyesuaian Saldo Admin', $6, $7)"#,
         )
         .bind(target_user_id)
         .bind(amount)

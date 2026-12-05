@@ -76,7 +76,7 @@ async fn upsert_settings(
             }
         }
         sqlx::query(
-            "INSERT INTO system_settings (key_name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)"
+            "INSERT INTO system_settings (key_name, value) VALUES ($1, $2) ON CONFLICT (key_name) DO UPDATE SET value = EXCLUDED.value"
         )
         .bind(key)
         .bind(&val_str)
@@ -124,7 +124,7 @@ async fn toggle_maintenance(
 
     let val = if body.enabled { "true" } else { "false" };
     sqlx::query(
-        "INSERT INTO system_settings (key_name, value) VALUES ('maintenance_mode', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)"
+        "INSERT INTO system_settings (key_name, value) VALUES ('maintenance_mode', $1) ON CONFLICT (key_name) DO UPDATE SET value = EXCLUDED.value"
     )
     .bind(val)
     .execute(&state.db)

@@ -35,7 +35,7 @@ pub fn spawn_cron_tasks(state: Arc<AppState>) {
 async fn expire_payments(state: &Arc<AppState>) -> Result<(), sqlx::Error> {
     let pay_result = sqlx::query(
         "UPDATE payments SET status = 'KADALUARSA' \
-         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < UTC_TIMESTAMP()"
+         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()"
     )
     .execute(&state.db)
     .await?;
@@ -58,7 +58,7 @@ async fn expire_payments(state: &Arc<AppState>) -> Result<(), sqlx::Error> {
 
     let topup_result = sqlx::query(
         "UPDATE topups SET status = 'KADALUARSA' \
-         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < UTC_TIMESTAMP()"
+         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()"
     )
     .execute(&state.db)
     .await?;
@@ -74,9 +74,9 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
     // 1. Retry orders that have been paid (status = 'PENDING') but never submitted to CEIRID yet
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT order_id FROM orders \
-         WHERE status = 'PENDING' AND is_manual_order = 0 \
+         WHERE status = 'PENDING' AND is_manual_order = false \
          AND (ceir_order_id IS NULL OR ceir_order_id = '') \
-         AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE) \
+         AND updated_at < NOW() - INTERVAL '5 minutes' \
          LIMIT 10"
     )
     .fetch_all(&state.db)
@@ -94,7 +94,7 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
                     tracing::error!("Re-process order {} failed: {}", order_id, e);
                     let msg: String = format!("Retry gagal: {}", e).chars().take(255).collect();
                     let _ = sqlx::query(
-                        "UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+                        "UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2 AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
                     )
                     .bind(&msg)
                     .bind(order_id)
@@ -118,10 +118,10 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
         "SELECT o.order_id, o.ceir_order_id, o.status, o.status_note \
          FROM orders o \
          LEFT JOIN services s ON s.service_id = o.service_id \
-         WHERE o.status IN ('PENDING', 'PROCESSING') AND o.is_manual_order = 0 \
+         WHERE o.status IN ('PENDING', 'PROCESSING') AND o.is_manual_order = false \
          AND o.ceir_order_id IS NOT NULL AND o.ceir_order_id != '' \
          AND (s.api_type = 'roamer' OR o.roamer_months IS NOT NULL OR o.ceir_order_id LIKE 'CEIRID-MR-%') \
-         AND o.updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 MINUTE) \
+         AND o.updated_at < NOW() - INTERVAL '2 minutes' \
          LIMIT 20"
     )
     .fetch_all(&state.db)
@@ -147,9 +147,9 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
             let admin_note = ceir_status.get("admin_note").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
 
             if new_status != current_status.as_str() || current_note.as_deref() != Some(status_note) || admin_note.is_some() {
-                let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+                let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
                 let _ = sqlx::query(&format!(
-                    "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), completed_at = {} WHERE order_id = ?",
+                    "UPDATE orders SET status = $1, status_note = $2, admin_note = COALESCE($3, admin_note), completed_at = {} WHERE order_id = $4",
                     completed
                 ))
                 .bind(new_status)
@@ -183,9 +183,9 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
         let ceirgo_rows: Vec<(String, String, String, String)> = sqlx::query_as(
             "SELECT o.order_id, o.ceir_order_id, o.status, o.service_id \
              FROM orders o \
-             WHERE o.status IN ('PENDING', 'PROCESSING') AND o.is_manual_order = 0 \
+             WHERE o.status IN ('PENDING', 'PROCESSING') AND o.is_manual_order = false \
              AND o.ceir_order_id LIKE 'CEIRGO-%' \
-             AND o.updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MINUTE) \
+             AND o.updated_at < NOW() - INTERVAL '1 minute' \
              LIMIT 20"
         )
         .fetch_all(&state.db)
@@ -226,9 +226,9 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
                         "error_message": remote.get("error_message"),
                     });
 
-                    let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+                    let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
                     let _ = sqlx::query(&format!(
-                        "UPDATE orders SET status = ?, status_note = ?, results = ?, completed_at = COALESCE(completed_at, {}) WHERE order_id = ?",
+                        "UPDATE orders SET status = $1, status_note = $2, results = ($3::text)::jsonb, completed_at = COALESCE(completed_at, {}) WHERE order_id = $4",
                         completed
                     ))
                     .bind(new_status)

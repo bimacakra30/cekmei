@@ -27,7 +27,7 @@ async fn list_public(
     Query(q): Query<ServiceQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     let caller_role = if let Some(Extension(u)) = user {
-        let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ? LIMIT 1")
+        let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = $1 LIMIT 1")
             .bind(u.id)
             .fetch_optional(&state.db)
             .await?;
@@ -46,21 +46,21 @@ async fn list_public(
 
     if let Some(ref group) = q.group {
         if group != "ALL" && !group.is_empty() {
-            where_clause.push_str(" AND group_name = ?");
             binds.push(group.clone());
+            where_clause.push_str(&format!(" AND group_name = ${}", binds.len()));
         }
     }
     if let Some(ref category) = q.category {
         if !category.is_empty() {
-            where_clause.push_str(" AND category = ?");
             binds.push(category.clone());
+            where_clause.push_str(&format!(" AND category = ${}", binds.len()));
         }
     }
 
     let sql = format!(
         r#"SELECT id, service_id, service_name, group_name, category,
-                  CAST(sell_price AS CHAR) as sell_price,
-                  CAST(reseller_price AS CHAR) as reseller_price,
+                  sell_price::text as sell_price,
+                  reseller_price::text as reseller_price,
                   COALESCE(time_info, '') as time_info,
                   info,
                   COALESCE(min_qty, 1) as min_qty,

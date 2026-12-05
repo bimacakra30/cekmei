@@ -51,7 +51,7 @@ async fn gopay(
 
     // Find payment first; if not found, check wallet topups
     let payment: Option<(String, String, String, String)> = sqlx::query_as(
-        "SELECT payment_id, order_id, CAST(total_amount AS CHAR) as total_amount, status FROM payments WHERE trx_id = ? LIMIT 1"
+        "SELECT payment_id, order_id, total_amount::text as total_amount, status FROM payments WHERE trx_id = $1 LIMIT 1"
     )
     .bind(trx_id)
     .fetch_optional(&state.db)
@@ -62,7 +62,7 @@ async fn gopay(
         None => {
             // Check wallet topups table
             let topup: Option<(String, String)> = sqlx::query_as(
-                "SELECT topup_id, status FROM topups WHERE trx_id = ? LIMIT 1"
+                "SELECT topup_id, status FROM topups WHERE trx_id = $1 LIMIT 1"
             )
             .bind(trx_id)
             .fetch_optional(&state.db)
@@ -81,8 +81,8 @@ async fn gopay(
                     let confirmed_at = transaction
                         .and_then(|t| t.get("transaction_time"))
                         .and_then(|v| v.as_str())
-                        .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.fZ").ok())
-                        .unwrap_or_else(|| chrono::Utc::now().naive_utc());
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc)))
+                        .unwrap_or_else(chrono::Utc::now);
                     let gopay_txn_id = transaction.and_then(|t| t.get("transaction_id")).and_then(|v| v.as_str());
                     let payer_issuer = transaction.and_then(|t| t.get("payer_issuer")).and_then(|v| v.as_str());
 
@@ -122,15 +122,15 @@ async fn gopay(
     let confirmed_at = transaction
         .and_then(|t| t.get("transaction_time"))
         .and_then(|v| v.as_str())
-        .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.fZ").ok())
-        .unwrap_or_else(|| chrono::Utc::now().naive_utc());
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc)))
+        .unwrap_or_else(chrono::Utc::now);
 
     let gopay_txn_id = transaction.and_then(|t| t.get("transaction_id")).and_then(|v| v.as_str());
     let payer_issuer = transaction.and_then(|t| t.get("payer_issuer")).and_then(|v| v.as_str());
     let payment_type = transaction.and_then(|t| t.get("payment_type")).and_then(|v| v.as_str()).unwrap_or("QRIS");
 
     let update_result = sqlx::query(
-        "UPDATE payments SET status = 'LUNAS', confirmed_at = ?, gopay_transaction_id = ?, payer_issuer = ?, payment_type = ? WHERE payment_id = ? AND status = 'MENUNGGU'"
+        "UPDATE payments SET status = 'LUNAS', confirmed_at = $1, gopay_transaction_id = $2, payer_issuer = $3, payment_type = $4 WHERE payment_id = $5 AND status = 'MENUNGGU'"
     )
     .bind(confirmed_at)
     .bind(gopay_txn_id)
@@ -146,7 +146,7 @@ async fn gopay(
 
     tracing::info!("GoPay webhook: payment {} LUNAS via QRIS", payment_id);
 
-    sqlx::query("UPDATE orders SET status = 'PENDING' WHERE order_id = ? AND status = 'PENDING_PAYMENT'")
+    sqlx::query("UPDATE orders SET status = 'PENDING' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'")
         .bind(&order_id)
         .execute(&state.db)
         .await?;
@@ -157,7 +157,7 @@ async fn gopay(
     if let Err(e) = crate::services::order_processor::process_order_after_payment(&state, &order_id).await {
         tracing::error!("GoPay webhook: process order {} failed: {}", order_id, e);
         let msg: String = format!("Gagal proses otomatis: {}", e).chars().take(255).collect();
-        let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ? WHERE order_id = ?")
+        let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
             .bind(&msg)
             .bind(&order_id)
             .execute(&state.db)
@@ -251,11 +251,10 @@ async fn ceir(
 
     // Find order by ceir_order_id (exact, suffix, or numeric_id)
     let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT order_id, status FROM orders WHERE ceir_order_id = ? OR ceir_order_id LIKE ? OR (? != '' AND (ceir_order_id = ? OR ceir_order_id LIKE ?)) LIMIT 1"
+        "SELECT order_id, status FROM orders WHERE ceir_order_id = $1 OR ceir_order_id LIKE $2 OR ($3 != '' AND (ceir_order_id = $3 OR ceir_order_id LIKE $4)) LIMIT 1"
     )
     .bind(&order_id_str)
     .bind(format!("%-{}", order_id_str))
-    .bind(&numeric_id_str)
     .bind(&numeric_id_str)
     .bind(format!("%-{}", numeric_id_str))
     .fetch_optional(&state.db)
@@ -289,10 +288,10 @@ async fn ceir(
         "refunded_amount": d.get("refunded_amount"),
     });
 
-    let completed = if status_val == "success" { "UTC_TIMESTAMP()" } else { "NULL" };
+    let completed = if status_val == "success" { "NOW()" } else { "NULL" };
 
     sqlx::query(&format!(
-        "UPDATE orders SET status = ?, status_note = ?, admin_note = COALESCE(?, admin_note), results = ?, completed_at = {} WHERE order_id = ?",
+        "UPDATE orders SET status = $1, status_note = $2, admin_note = COALESCE($3, admin_note), results = ($4::text)::jsonb, completed_at = {} WHERE order_id = $5",
         completed
     ))
     .bind(db_status)
@@ -380,7 +379,7 @@ async fn ceirgo(
 
     let stored_remote_id = format!("CEIRGO-{}", order_id_num);
     let existing: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT order_id, status, service_id FROM orders WHERE ceir_order_id = ? LIMIT 1",
+        "SELECT order_id, status, service_id FROM orders WHERE ceir_order_id = $1 LIMIT 1",
     )
     .bind(&stored_remote_id)
     .fetch_optional(&state.db)
@@ -455,9 +454,9 @@ async fn ceirgo(
         "error_message": err_msg,
     });
 
-    let completed = if db_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+    let completed = if db_status == "SUCCESS" { "NOW()" } else { "NULL" };
     sqlx::query(&format!(
-        "UPDATE orders SET status = ?, status_note = ?, results = ?, completed_at = COALESCE(completed_at, {}) WHERE order_id = ?",
+        "UPDATE orders SET status = $1, status_note = $2, results = ($3::text)::jsonb, completed_at = COALESCE(completed_at, {}) WHERE order_id = $4",
         completed
     ))
     .bind(db_status)
@@ -564,8 +563,8 @@ async fn telegram_webhook(
     // Fetch full order details so IMEI, method, role, and total stay visible across edits
     let row: Option<(String, String, bool, String, String, String, String, String, String)> = sqlx::query_as(
         "SELECT o.order_id, o.status, o.is_manual_order, o.service_name, o.payment_method, \
-         CAST(o.imei_list AS CHAR), CAST(o.total_price AS CHAR), u.username, u.role \
-         FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = ? LIMIT 1"
+         o.imei_list::text, o.total_price::text, u.username, u.role \
+         FROM orders o JOIN users u ON u.id = o.user_id WHERE o.order_id = $1 LIMIT 1"
     )
     .bind(order_id)
     .fetch_optional(&state.db)
@@ -586,7 +585,7 @@ async fn telegram_webhook(
 
     let imei_list: Vec<String> = serde_json::from_str(&imei_json).unwrap_or_default();
     let total_price: f64 = total_price_str.parse().unwrap_or(0.0);
-    let now = chrono::Utc::now().naive_utc();
+    let now = chrono::Utc::now();
 
     use crate::services::telegram::{
         format_manual_order_message, format_price, InlineButton,
@@ -600,7 +599,7 @@ async fn telegram_webhook(
             }
 
             sqlx::query(
-                "UPDATE orders SET status = 'PROCESSING', status_note = 'Sedang diproses oleh admin', processed_at = ? WHERE order_id = ?"
+                "UPDATE orders SET status = 'PROCESSING', status_note = 'Sedang diproses oleh admin', processed_at = $1 WHERE order_id = $2"
             )
             .bind(now)
             .bind(&oid)
@@ -646,7 +645,7 @@ async fn telegram_webhook(
             }
 
             sqlx::query(
-                "UPDATE orders SET status = 'SUCCESS', status_note = 'Pesanan selesai diproses', completed_at = ? WHERE order_id = ?"
+                "UPDATE orders SET status = 'SUCCESS', status_note = 'Pesanan selesai diproses', completed_at = $1 WHERE order_id = $2"
             )
             .bind(now)
             .bind(&oid)
@@ -790,7 +789,7 @@ async fn telegram_webhook(
             }
 
             sqlx::query(
-                "UPDATE orders SET status = 'FAILED', status_note = 'Pesanan gagal diproses', completed_at = ? WHERE order_id = ?"
+                "UPDATE orders SET status = 'FAILED', status_note = 'Pesanan gagal diproses', completed_at = $1 WHERE order_id = $2"
             )
             .bind(now)
             .bind(&oid)
@@ -875,13 +874,13 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
         }
         "/stats" => {
             let rev_qris: (String,) = sqlx::query_as(
-                "SELECT CAST(COALESCE(SUM(total_amount), 0) AS CHAR) FROM payments WHERE status = 'LUNAS' AND DATE(confirmed_at) = CURDATE()",
+                "SELECT COALESCE(SUM(total_amount), 0)::text FROM payments WHERE status = 'LUNAS' AND (confirmed_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date",
             )
             .fetch_one(&state.db)
             .await
             .unwrap_or(("0".into(),));
             let rev_bal: (String,) = sqlx::query_as(
-                "SELECT CAST(COALESCE(SUM(total_price), 0) AS CHAR) FROM orders WHERE payment_method = 'BALANCE' AND status IN ('PENDING','PROCESSING','SUCCESS') AND DATE(created_at) = CURDATE()",
+                "SELECT COALESCE(SUM(total_price), 0)::text FROM orders WHERE payment_method = 'BALANCE' AND status IN ('PENDING','PROCESSING','SUCCESS') AND (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date",
             )
             .fetch_one(&state.db)
             .await
@@ -889,17 +888,17 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
             let total_rev = rev_qris.0.parse::<f64>().unwrap_or(0.0) + rev_bal.0.parse::<f64>().unwrap_or(0.0);
 
             let seller_qris: (String,) = sqlx::query_as(
-                "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) \
+                "SELECT COALESCE(SUM(s.buy_price * CASE WHEN jsonb_typeof(o.imei_list) = 'array' THEN jsonb_array_length(o.imei_list) ELSE 0 END), 0)::text \
                  FROM orders o JOIN payments p ON p.order_id = o.order_id JOIN services s ON s.service_id = o.service_id \
-                 WHERE p.status = 'LUNAS' AND DATE(p.confirmed_at) = CURDATE()",
+                 WHERE p.status = 'LUNAS' AND (p.confirmed_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date",
             )
             .fetch_one(&state.db)
             .await
             .unwrap_or(("0".into(),));
             let seller_bal: (String,) = sqlx::query_as(
-                "SELECT CAST(COALESCE(SUM(s.buy_price * JSON_LENGTH(o.imei_list)), 0) AS CHAR) \
+                "SELECT COALESCE(SUM(s.buy_price * CASE WHEN jsonb_typeof(o.imei_list) = 'array' THEN jsonb_array_length(o.imei_list) ELSE 0 END), 0)::text \
                  FROM orders o JOIN services s ON s.service_id = o.service_id \
-                 WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING','PROCESSING','SUCCESS') AND DATE(o.created_at) = CURDATE()",
+                 WHERE o.payment_method = 'BALANCE' AND o.status IN ('PENDING','PROCESSING','SUCCESS') AND (o.created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date",
             )
             .fetch_one(&state.db)
             .await
@@ -909,30 +908,30 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
 
             let (ord_total, ord_success, ord_failed): (i64, i64, i64) = sqlx::query_as(
                 "SELECT COUNT(*), \
-                 CAST(COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS SIGNED), \
-                 CAST(COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS SIGNED) \
-                 FROM orders WHERE DATE(created_at) = CURDATE()",
+                 COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END), 0)::bigint, \
+                 COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0)::bigint \
+                 FROM orders WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date",
             )
             .fetch_one(&state.db)
             .await
             .unwrap_or((0, 0, 0));
 
             let (manual_pending,): (i64,) = sqlx::query_as(
-                "SELECT COUNT(*) FROM orders WHERE is_manual_order = 1 AND status IN ('PENDING', 'PROCESSING')",
+                "SELECT COUNT(*) FROM orders WHERE is_manual_order = true AND status IN ('PENDING', 'PROCESSING')",
             )
             .fetch_one(&state.db)
             .await
             .unwrap_or((0,));
 
             let (topup_today,): (i64,) = sqlx::query_as(
-                "SELECT CAST(COALESCE(SUM(amount), 0) AS SIGNED) FROM topups WHERE status = 'LUNAS' AND DATE(COALESCE(confirmed_at, created_at)) = CURDATE()",
+                "SELECT COALESCE(SUM(amount), 0)::bigint FROM topups WHERE status = 'LUNAS' AND (COALESCE(confirmed_at, created_at) AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date",
             )
             .fetch_one(&state.db)
             .await
             .unwrap_or((0,));
 
             let (total_user_bal,): (i64,) = sqlx::query_as(
-                "SELECT CAST(COALESCE(SUM(balance), 0) AS SIGNED) FROM users",
+                "SELECT COALESCE(SUM(balance), 0)::bigint FROM users",
             )
             .fetch_one(&state.db)
             .await
@@ -986,9 +985,9 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
         "/pending" => {
             let rows: Vec<(String, String, String, String, String, String, String, String)> = sqlx::query_as(
                 "SELECT o.order_id, o.status, o.service_name, o.payment_method, \
-                 CAST(o.imei_list AS CHAR), CAST(o.total_price AS CHAR), u.username, u.role \
+                 o.imei_list::text, o.total_price::text, u.username, u.role \
                  FROM orders o JOIN users u ON u.id = o.user_id \
-                 WHERE o.is_manual_order = 1 AND o.status IN ('PENDING', 'PROCESSING') \
+                 WHERE o.is_manual_order = true AND o.status IN ('PENDING', 'PROCESSING') \
                  ORDER BY o.created_at ASC LIMIT 10",
             )
             .fetch_all(&state.db)
@@ -1072,7 +1071,7 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
             }
 
             let row: Option<(String, String, String, String, String, i64)> = sqlx::query_as(
-                "SELECT username, nama, email, role, status, balance FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+                "SELECT username, nama, email, role, status, balance FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1",
             )
             .bind(target)
             .fetch_optional(&state.db)
@@ -1142,7 +1141,7 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
             }
 
             let target_id: Option<i32> = sqlx::query_scalar(
-                "SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+                "SELECT id FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1",
             )
             .bind(target_username)
             .fetch_optional(&state.db)
@@ -1166,7 +1165,7 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
             };
 
             let admin_id: i32 = sqlx::query_scalar(
-                "SELECT id FROM users WHERE role IN ('superadmin', 'admin') ORDER BY FIELD(role, 'superadmin', 'admin'), id ASC LIMIT 1",
+                "SELECT id FROM users WHERE role IN ('superadmin', 'admin') ORDER BY CASE role WHEN 'superadmin' THEN 1 WHEN 'admin' THEN 2 ELSE 3 END, id ASC LIMIT 1",
             )
             .fetch_optional(&state.db)
             .await

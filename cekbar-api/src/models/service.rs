@@ -1,6 +1,6 @@
 use serde::Serialize;
 use sqlx::FromRow;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -26,7 +26,7 @@ pub struct Service {
     pub custom_field_maxlen: String,
     pub allow_bulk: bool,
     pub is_active: bool,
-    pub last_synced_at: Option<NaiveDateTime>,
-    pub created_at: NaiveDateTime,
-    pub updated_at: NaiveDateTime,
+    pub last_synced_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }

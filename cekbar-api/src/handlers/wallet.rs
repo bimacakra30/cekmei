@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use chrono::{NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::json;
@@ -30,14 +30,14 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/transactions", get(list_transactions))
 }
 
-async fn can_access_topup(db: &sqlx::MySqlPool, user: &CurrentUser, owner_id: i32) -> bool {
+async fn can_access_topup(db: &sqlx::PgPool, user: &CurrentUser, owner_id: i32) -> bool {
     if user.id == owner_id {
         return true;
     }
     if user.role != UserRole::Superadmin {
         return false;
     }
-    let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ? LIMIT 1")
+    let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = $1 LIMIT 1")
         .bind(user.id)
         .fetch_optional(db)
         .await
@@ -52,7 +52,7 @@ async fn get_summary(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<CurrentUser>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let row: Option<(i64,)> = sqlx::query_as("SELECT balance FROM users WHERE id = ? LIMIT 1")
+    let row: Option<(i64,)> = sqlx::query_as("SELECT balance FROM users WHERE id = $1 LIMIT 1")
         .bind(user.id)
         .fetch_optional(&state.db)
         .await?;
@@ -105,7 +105,7 @@ async fn create_topup(
 
     // Expire any stale pending topups for this user first
     let _ = sqlx::query(
-        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = ? AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < UTC_TIMESTAMP()",
+        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = $1 AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()",
     )
     .bind(user.id)
     .execute(&state.db)
@@ -113,7 +113,7 @@ async fn create_topup(
 
     // Limit concurrent active pending topups per user to prevent QRIS spam
     let (active_pending,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM topups WHERE user_id = ? AND status = 'MENUNGGU'",
+        "SELECT COUNT(*) FROM topups WHERE user_id = $1 AND status = 'MENUNGGU'",
     )
     .bind(user.id)
     .fetch_one(&state.db)
@@ -129,7 +129,7 @@ async fn create_topup(
     let total_amount = body.amount + fee;
     let topup_id = generate_topup_id();
     let invoice_number = generate_invoice_number();
-    let expires_at = Utc::now().naive_utc() + chrono::Duration::seconds(600);
+    let expires_at = Utc::now() + chrono::Duration::seconds(600);
     let callback_url = format!("{}/api/webhooks/gopay", state.config.app_url.trim_end_matches('/'));
 
     let qris = state
@@ -143,7 +143,7 @@ async fn create_topup(
     sqlx::query(
         r#"INSERT INTO topups
            (topup_id, invoice_number, user_id, method, amount, fee, total_amount, qris_id, trx_id, qr_image, qris_url, status, expires_at)
-           VALUES (?, ?, ?, 'QRIS', ?, ?, ?, ?, ?, ?, ?, 'MENUNGGU', ?)"#,
+           VALUES ($1, $2, $3, 'QRIS', $4, $5, $6, $7, $8, $9, $10, 'MENUNGGU', $11)"#,
     )
     .bind(&topup_id)
     .bind(&invoice_number)
@@ -171,7 +171,7 @@ async fn create_topup(
         "trxId": qris.trx_id,
         "qrImage": qr_image,
         "qrisUrl": qris_url,
-        "expiresAt": expires_at.and_utc().to_rfc3339(),
+        "expiresAt": expires_at.to_rfc3339(),
     })))
 }
 
@@ -192,7 +192,7 @@ async fn list_topups(
 ) -> AppResult<Json<serde_json::Value>> {
     // Auto-expire stale topups for this user
     let _ = sqlx::query(
-        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = ? AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < UTC_TIMESTAMP()",
+        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = $1 AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()",
     )
     .bind(user.id)
     .execute(&state.db)
@@ -202,19 +202,25 @@ async fn list_topups(
     let limit = q.limit.unwrap_or(15).min(50);
     let offset = (page - 1) * limit;
 
-    let mut conditions = vec!["user_id = ?".to_string()];
+    let mut conditions = vec!["user_id = $1".to_string()];
     let mut extra_binds: Vec<String> = Vec::new();
+    let mut param_idx = 2usize;
 
     if let Some(ref status) = q.status {
         if !status.is_empty() && status != "ALL" {
-            conditions.push("status = ?".to_string());
+            conditions.push(format!("status = ${}", param_idx));
+            param_idx += 1;
             extra_binds.push(status.clone());
         }
     }
     if let Some(ref search) = q.search {
         let s = search.trim();
         if !s.is_empty() {
-            conditions.push("(topup_id LIKE ? OR invoice_number LIKE ? OR trx_id LIKE ?)".to_string());
+            let p1 = param_idx;
+            let p2 = param_idx + 1;
+            let p3 = param_idx + 2;
+            param_idx += 3;
+            conditions.push(format!("(topup_id ILIKE ${p1} OR invoice_number ILIKE ${p2} OR trx_id ILIKE ${p3})"));
             let pat = format!("%{}%", s);
             extra_binds.push(pat.clone());
             extra_binds.push(pat.clone());
@@ -231,6 +237,8 @@ async fn list_topups(
     }
     let (total,) = count_q.fetch_one(&state.db).await?;
 
+    let limit_param = param_idx;
+    let offset_param = param_idx + 1;
     let data_sql = format!(
         r#"SELECT topup_id, invoice_number, user_id, method, amount, fee, total_amount,
                   qris_id, trx_id, qr_image, qris_url, gopay_transaction_id, payer_issuer,
@@ -238,17 +246,17 @@ async fn list_topups(
            FROM topups
            WHERE {}
            ORDER BY created_at DESC
-           LIMIT ? OFFSET ?"#,
-        where_clause
+           LIMIT ${} OFFSET ${}"#,
+        where_clause, limit_param, offset_param
     );
     let mut data_q = sqlx::query_as::<_, TopupRow>(&data_sql).bind(user.id);
     for b in &extra_binds {
         data_q = data_q.bind(b);
     }
-    data_q = data_q.bind(limit).bind(offset);
+    data_q = data_q.bind(limit as i64).bind(offset as i64);
     let rows = data_q.fetch_all(&state.db).await?;
 
-    let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = ?")
+    let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = $1")
         .bind(user.id)
         .fetch_one(&state.db)
         .await
@@ -283,7 +291,7 @@ async fn get_topup(
                   u.username AS owner_username, u.email AS owner_email
            FROM topups t
            JOIN users u ON u.id = t.user_id
-           WHERE t.topup_id = ? LIMIT 1"#,
+           WHERE t.topup_id = $1 LIMIT 1"#,
     )
     .bind(&topup_id)
     .fetch_optional(&state.db)
@@ -297,8 +305,8 @@ async fn get_topup(
 
     if t.status == "MENUNGGU" {
         if let Some(expires) = t.expires_at {
-            if Utc::now().naive_utc() > expires {
-                sqlx::query("UPDATE topups SET status = 'KADALUARSA' WHERE topup_id = ? AND status = 'MENUNGGU'")
+            if Utc::now() > expires {
+                sqlx::query("UPDATE topups SET status = 'KADALUARSA' WHERE topup_id = $1 AND status = 'MENUNGGU'")
                     .bind(&topup_id)
                     .execute(&state.db)
                     .await?;
@@ -323,9 +331,9 @@ async fn get_topup(
         "qrisUrl": t.qris_url.as_deref().unwrap_or(""),
         "gopayTransactionId": t.gopay_transaction_id.as_deref().unwrap_or(""),
         "payerIssuer": t.payer_issuer.as_deref().unwrap_or(""),
-        "confirmedAt": t.confirmed_at.map(|dt| dt.and_utc().to_rfc3339()),
-        "expiresAt": t.expires_at.map(|dt| dt.and_utc().to_rfc3339()),
-        "createdAt": t.created_at.and_utc().to_rfc3339(),
+        "confirmedAt": t.confirmed_at.map(|dt| dt.to_rfc3339()),
+        "expiresAt": t.expires_at.map(|dt| dt.to_rfc3339()),
+        "createdAt": t.created_at.to_rfc3339(),
         "ownerUsername": t.owner_username,
         "ownerEmail": t.owner_email,
         "isOwner": is_owner,
@@ -340,7 +348,7 @@ async fn sse_topup(
     Path(topup_id): Path<String>,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let row: Option<(Option<String>, String, i32)> = sqlx::query_as(
-        "SELECT qris_id, status, user_id FROM topups WHERE topup_id = ? LIMIT 1",
+        "SELECT qris_id, status, user_id FROM topups WHERE topup_id = $1 LIMIT 1",
     )
     .bind(&topup_id)
     .fetch_optional(&state.db)
@@ -402,7 +410,7 @@ async fn sync_topup(
     Path(topup_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let row: Option<(String, Option<String>, String, i32)> = sqlx::query_as(
-        "SELECT topup_id, qris_id, status, user_id FROM topups WHERE topup_id = ? LIMIT 1",
+        "SELECT topup_id, qris_id, status, user_id FROM topups WHERE topup_id = $1 LIMIT 1",
     )
     .bind(&topup_id)
     .fetch_optional(&state.db)
@@ -416,7 +424,7 @@ async fn sync_topup(
     }
 
     if status != "MENUNGGU" {
-        let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = ?")
+        let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = $1")
             .bind(owner_id)
             .fetch_one(&state.db)
             .await
@@ -446,7 +454,7 @@ async fn sync_topup(
             let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
 
             if qr_status == "EXPIRED" {
-                sqlx::query("UPDATE topups SET status = 'KADALUARSA' WHERE topup_id = ? AND status = 'MENUNGGU'")
+                sqlx::query("UPDATE topups SET status = 'KADALUARSA' WHERE topup_id = $1 AND status = 'MENUNGGU'")
                     .bind(&topup_id)
                     .execute(&state.db)
                     .await?;
@@ -478,13 +486,13 @@ async fn sync_topup(
     let newly_credited = wallet_service::confirm_topup_payment(
         &state,
         &topup_id,
-        Utc::now().naive_utc(),
+        Utc::now(),
         None,
         None,
     )
     .await?;
 
-    let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = ?")
+    let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = $1")
         .bind(owner_id)
         .fetch_one(&state.db)
         .await
@@ -520,31 +528,39 @@ async fn list_transactions(
     let limit = q.limit.unwrap_or(20).min(50);
     let offset = (page - 1) * limit;
 
-    let mut conditions = vec!["user_id = ?".to_string()];
+    let mut conditions = vec!["user_id = $1".to_string()];
     let mut extra_binds: Vec<String> = Vec::new();
+    let mut param_idx = 2usize;
 
     if let Some(ref t) = q.tx_type {
         if !t.is_empty() && t != "ALL" {
-            conditions.push("type = ?".to_string());
+            conditions.push(format!("type = ${}", param_idx));
+            param_idx += 1;
             extra_binds.push(t.clone());
         }
     }
     if let Some(ref d) = q.direction {
         if !d.is_empty() && d != "ALL" {
-            conditions.push("direction = ?".to_string());
+            conditions.push(format!("direction = ${}", param_idx));
+            param_idx += 1;
             extra_binds.push(d.clone());
         }
     }
     if let Some(ref c) = q.category {
         if !c.is_empty() && c != "ALL" {
-            conditions.push("service_category = ?".to_string());
+            conditions.push(format!("service_category = ${}", param_idx));
+            param_idx += 1;
             extra_binds.push(c.clone());
         }
     }
     if let Some(ref search) = q.search {
         let s = search.trim();
         if !s.is_empty() {
-            conditions.push("(reference_id LIKE ? OR title LIKE ? OR description LIKE ?)".to_string());
+            let p1 = param_idx;
+            let p2 = param_idx + 1;
+            let p3 = param_idx + 2;
+            param_idx += 3;
+            conditions.push(format!("(reference_id ILIKE ${p1} OR title ILIKE ${p2} OR description ILIKE ${p3})"));
             let pat = format!("%{}%", s);
             extra_binds.push(pat.clone());
             extra_binds.push(pat.clone());
@@ -561,23 +577,25 @@ async fn list_transactions(
     }
     let (total,) = count_q.fetch_one(&state.db).await?;
 
+    let limit_param = param_idx;
+    let offset_param = param_idx + 1;
     let data_sql = format!(
         r#"SELECT id, user_id, type, direction, service_category, amount, balance_before, balance_after,
                   reference_id, title, description, created_at
            FROM wallet_transactions
            WHERE {}
            ORDER BY created_at DESC, id DESC
-           LIMIT ? OFFSET ?"#,
-        where_clause
+           LIMIT ${} OFFSET ${}"#,
+        where_clause, limit_param, offset_param
     );
     let mut data_q = sqlx::query_as::<_, WalletTxRow>(&data_sql).bind(user.id);
     for b in &extra_binds {
         data_q = data_q.bind(b);
     }
-    data_q = data_q.bind(limit).bind(offset);
+    data_q = data_q.bind(limit as i64).bind(offset as i64);
     let rows = data_q.fetch_all(&state.db).await?;
 
-    let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = ?")
+    let (balance,): (i64,) = sqlx::query_as("SELECT balance FROM users WHERE id = $1")
         .bind(user.id)
         .fetch_one(&state.db)
         .await
@@ -597,7 +615,7 @@ async fn list_transactions(
                 "referenceId": r.reference_id,
                 "title": r.title,
                 "description": r.description,
-                "createdAt": r.created_at.and_utc().to_rfc3339(),
+                "createdAt": r.created_at.to_rfc3339(),
             })
         })
         .collect();
@@ -635,9 +653,9 @@ struct TopupDetailRow {
     payer_issuer: Option<String>,
     status: String,
     note: Option<String>,
-    confirmed_at: Option<NaiveDateTime>,
-    expires_at: Option<NaiveDateTime>,
-    created_at: NaiveDateTime,
+    confirmed_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
     owner_username: String,
     owner_email: String,
 }
@@ -659,9 +677,9 @@ struct TopupRow {
     payer_issuer: Option<String>,
     status: String,
     note: Option<String>,
-    confirmed_at: Option<NaiveDateTime>,
-    expires_at: Option<NaiveDateTime>,
-    created_at: NaiveDateTime,
+    confirmed_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -679,7 +697,7 @@ struct WalletTxRow {
     reference_id: String,
     title: String,
     description: Option<String>,
-    created_at: NaiveDateTime,
+    created_at: DateTime<Utc>,
 }
 
 fn serialize_topup(t: &TopupRow) -> serde_json::Value {
@@ -698,8 +716,8 @@ fn serialize_topup(t: &TopupRow) -> serde_json::Value {
         "qrisUrl": t.qris_url.as_deref().unwrap_or(""),
         "gopayTransactionId": t.gopay_transaction_id.as_deref().unwrap_or(""),
         "payerIssuer": t.payer_issuer.as_deref().unwrap_or(""),
-        "confirmedAt": t.confirmed_at.map(|dt| dt.and_utc().to_rfc3339()),
-        "expiresAt": t.expires_at.map(|dt| dt.and_utc().to_rfc3339()),
-        "createdAt": t.created_at.and_utc().to_rfc3339(),
+        "confirmedAt": t.confirmed_at.map(|dt| dt.to_rfc3339()),
+        "expiresAt": t.expires_at.map(|dt| dt.to_rfc3339()),
+        "createdAt": t.created_at.to_rfc3339(),
     })
 }

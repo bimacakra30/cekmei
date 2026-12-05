@@ -441,9 +441,9 @@ async fn history(
     let offset = (page - 1) * limit;
 
     let name_cond = match q.category.as_deref() {
-        Some("CEIR") => "(LOWER(o.service_name) LIKE '%check%' OR LOWER(o.service_name) LIKE '%cek%' OR LOWER(o.service_name) LIKE '%history%' OR LOWER(o.service_name) LIKE '%ceir%' OR LOWER(o.service_name) LIKE '%validity%' OR LOWER(o.service_name) LIKE '%bea cukai%' OR LOWER(o.service_name) LIKE '%imei status%')",
-        Some("UNLOCK_IMEI") => "(LOWER(o.service_name) LIKE '%roamer%' OR LOWER(o.service_name) LIKE '%server%' OR LOWER(o.service_name) LIKE '%unlock%' OR LOWER(o.service_name) LIKE '%unblock%' OR LOWER(o.service_name) LIKE '%bulan%' OR LOWER(o.service_name) LIKE '%tahun%')",
-        Some("GSM") => "(LOWER(o.service_name) LIKE '%carrier%' OR LOWER(o.service_name) LIKE '%simlock%' OR LOWER(o.service_name) LIKE '%apple%' OR LOWER(o.service_name) LIKE '%icloud%' OR LOWER(o.service_name) LIKE '%gsm%')",
+        Some("CEIR") => "(s.category = 'cek-imei' OR (s.category IS NULL AND (LOWER(o.service_name) LIKE '%check%' OR LOWER(o.service_name) LIKE '%cek%' OR LOWER(o.service_name) LIKE '%history%' OR LOWER(o.service_name) LIKE '%ceir%' OR LOWER(o.service_name) LIKE '%validity%' OR LOWER(o.service_name) LIKE '%bea cukai%' OR LOWER(o.service_name) LIKE '%imei status%')))",
+        Some("UNLOCK_IMEI") => "(s.category = 'unblock-imei' OR (s.category IS NULL AND (LOWER(o.service_name) LIKE '%roamer%' OR LOWER(o.service_name) LIKE '%server%' OR LOWER(o.service_name) LIKE '%unlock%' OR LOWER(o.service_name) LIKE '%unblock%' OR LOWER(o.service_name) LIKE '%bulan%' OR LOWER(o.service_name) LIKE '%tahun%')))",
+        Some("GSM") => "(s.category = 'gsm-service' OR (s.category IS NULL AND (LOWER(o.service_name) LIKE '%carrier%' OR LOWER(o.service_name) LIKE '%simlock%' OR LOWER(o.service_name) LIKE '%apple%' OR LOWER(o.service_name) LIKE '%icloud%' OR LOWER(o.service_name) LIKE '%gsm%')))",
         _ => "1=1",
     };
 
@@ -465,7 +465,10 @@ async fn history(
     }
 
     // Count
-    let count_sql = format!("SELECT COUNT(*) as cnt FROM orders o WHERE {}", where_clause);
+    let count_sql = format!(
+        "SELECT COUNT(*) as cnt FROM orders o LEFT JOIN services s ON s.service_id = o.service_id WHERE {}",
+        where_clause
+    );
     let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
     for v in &bind_values {
         count_query = count_query.bind(v);
@@ -480,6 +483,7 @@ async fn history(
                   o.created_at, o.updated_at, o.completed_at, CAST(o.results AS CHAR) as results,
                   p.payment_id, p.payment_type, p.status AS payment_status, p.confirmed_at
            FROM orders o
+           LEFT JOIN services s ON s.service_id = o.service_id
            LEFT JOIN payments p ON p.order_id = o.order_id
            WHERE {}
            ORDER BY o.created_at DESC

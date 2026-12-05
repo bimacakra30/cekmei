@@ -44,14 +44,13 @@ const staticNavBefore: NavGroup[] = [
   },
 ];
 
+const HISTORY_NAV_BY_CATEGORY: { category: string; item: NavItem }[] = [
+  { category: "cek-imei", item: { label: "Riwayat Pesanan CEIR", href: "/riwayat/pesanan-ceir", icon: "History" } },
+  { category: "gsm-service", item: { label: "Riwayat Pesanan GSM", href: "/riwayat/pesanan-gsm", icon: "History" } },
+  { category: "unblock-imei", item: { label: "Riwayat Layanan Server", href: "/riwayat/layanan-server", icon: "History" } },
+];
+
 const staticNavAfter: NavGroup[] = [
-  {
-    title: "RIWAYAT PESANAN",
-    items: [
-      { label: "Riwayat Pesanan CEIR", href: "/riwayat/pesanan-ceir", icon: "History" },
-      { label: "Riwayat Layanan Server", href: "/riwayat/layanan-server", icon: "History" },
-    ],
-  },
   {
     title: "SALDO & PEMBAYARAN",
     items: [
@@ -83,6 +82,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const navigate = useNavigate();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<number, boolean>>({});
   const [dynamicNav, setDynamicNav] = useState<NavGroup[]>([]);
+  const [dynamicHistoryNav, setDynamicHistoryNav] = useState<NavGroup[]>([]);
   const [loaded, setLoaded] = useState(false);
   const { user } = useAuth();
   const logoutModal = useLogoutModal();
@@ -100,24 +100,30 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   };
 
   useEffect(() => {
-    const CACHE_KEY = "sidebar_services_v3";
+    const CACHE_KEY = "sidebar_services_v4";
     const CACHE_TTL = 5 * 60 * 1000;
+    let cancelled = false;
 
     async function fetchServices() {
       try {
         const cached = sessionStorage.getItem(CACHE_KEY);
         if (cached) {
-          const { data: cachedGroups, ts } = JSON.parse(cached);
-          if (Date.now() - ts < CACHE_TTL) {
+          const { data: cachedGroups, history: cachedHistory, ts } = JSON.parse(cached);
+          if (Date.now() - ts < CACHE_TTL && Array.isArray(cachedGroups)) {
             setDynamicNav(cachedGroups);
+            if (Array.isArray(cachedHistory)) setDynamicHistoryNav(cachedHistory);
             setLoaded(true);
-            return;
           }
         }
+      } catch {
+        // ignore invalid cache
+      }
 
+      try {
         const res = await fetch("/api/services");
         const data = await res.json();
-        if (res.ok && data.services?.length > 0) {
+        if (cancelled) return;
+        if (res.ok && Array.isArray(data.services)) {
           const categoryGroupName: Record<string, string> = {
             "cek-imei": "CEIR Services",
             "unblock-imei": "Layanan Server",
@@ -129,9 +135,11 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
             "gsm-service": "GSM Service",
           };
 
+          const activeCategories = new Set<string>();
           const grouped: Record<string, DbService[]> = {};
           for (const svc of data.services) {
             if (!svc.category) continue;
+            activeCategories.add(svc.category);
             const rawGroup = svc.group_name || "Layanan";
             const displayGroup =
               categoryGroupName[svc.category] ||
@@ -167,18 +175,32 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
               items,
             };
           }).filter(group => group.items.length > 0);
+
+          const historyItems = HISTORY_NAV_BY_CATEGORY
+            .filter(entry => activeCategories.has(entry.category))
+            .map(entry => entry.item);
+          const historyGroups: NavGroup[] =
+            historyItems.length > 0
+              ? [{ title: "RIWAYAT PESANAN", items: historyItems }]
+              : [];
+
           setDynamicNav(groups);
+          setDynamicHistoryNav(historyGroups);
 
           try {
-            sessionStorage.setItem(CACHE_KEY, JSON.stringify({ data: groups, ts: Date.now() }));
+            sessionStorage.setItem(
+              CACHE_KEY,
+              JSON.stringify({ data: groups, history: historyGroups, ts: Date.now() })
+            );
           } catch { }
         }
       } catch {
       } finally {
-        setLoaded(true);
+        if (!cancelled) setLoaded(true);
       }
     }
     fetchServices();
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -190,7 +212,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     };
   }, [isOpen]);
 
-  const navigation: NavGroup[] = [...staticNavBefore, ...dynamicNav, ...staticNavAfter];
+  const navigation: NavGroup[] = [...staticNavBefore, ...dynamicNav, ...dynamicHistoryNav, ...staticNavAfter];
 
   return (
     <>

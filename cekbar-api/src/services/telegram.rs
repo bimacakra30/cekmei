@@ -14,6 +14,7 @@ pub struct TelegramNotifier {
     bot_token: String,
     chat_id: String,
     last_low_ceir_alert: Arc<Mutex<Option<Instant>>>,
+    last_low_ceirgo_alert: Arc<Mutex<Option<Instant>>>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -171,6 +172,7 @@ impl TelegramNotifier {
             bot_token: bot_token.trim().to_string(),
             chat_id: chat_id.trim().to_string(),
             last_low_ceir_alert: Arc::new(Mutex::new(None)),
+            last_low_ceirgo_alert: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -568,14 +570,20 @@ impl TelegramNotifier {
         }
     }
 
-    pub async fn notify_low_ceir_balance_if_needed(&self, current_balance: f64, threshold: f64) {
+    async fn notify_low_provider_balance(
+        &self,
+        provider_label: &str,
+        cooldown: &Arc<Mutex<Option<Instant>>>,
+        current_balance: f64,
+        threshold: f64,
+    ) {
         if !self.is_configured() || threshold <= 0.0 || current_balance >= threshold {
             return;
         }
 
-        // Throttle to at most once every 2 hours
+        // Throttle to at most once every 2 hours per provider
         {
-            let mut guard = match self.last_low_ceir_alert.lock() {
+            let mut guard = match cooldown.lock() {
                 Ok(g) => g,
                 Err(_) => return,
             };
@@ -588,16 +596,29 @@ impl TelegramNotifier {
         }
 
         let text = format!(
-            "⚠️ <b>Peringatan: Saldo CEIR Menipis!</b>\n\n\
-             💳 Sisa Saldo CEIR: <b>{}</b>\n\
+            "⚠️ <b>Peringatan: Saldo {} Menipis!</b>\n\n\
+             💳 Sisa Saldo {}: <b>{}</b>\n\
              📉 Batas Minimum: {}\n\n\
-             Segera isi ulang saldo provider CEIR agar order otomatis tidak gagal.",
+             Segera isi ulang saldo provider {} agar order otomatis tidak gagal.",
+            escape_html(provider_label),
+            escape_html(provider_label),
             format_price(current_balance),
             format_price(threshold),
+            escape_html(provider_label),
         );
 
         if let Err(e) = self.send_message(&text).await {
-            tracing::error!("Gagal kirim alert saldo CEIR menipis: {}", e);
+            tracing::error!("Gagal kirim alert saldo {} menipis: {}", provider_label, e);
         }
+    }
+
+    pub async fn notify_low_ceir_balance_if_needed(&self, current_balance: f64, threshold: f64) {
+        self.notify_low_provider_balance("CEIRID", &self.last_low_ceir_alert, current_balance, threshold)
+            .await;
+    }
+
+    pub async fn notify_low_ceirgo_balance_if_needed(&self, current_balance: f64, threshold: f64) {
+        self.notify_low_provider_balance("CeirGO", &self.last_low_ceirgo_alert, current_balance, threshold)
+            .await;
     }
 }

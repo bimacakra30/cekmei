@@ -191,6 +191,7 @@ pub async fn process_order_after_payment(
                             "[ProcessOrder] Order {}: CeirGO {} (remote_id={})",
                             order_id, remote_status, stored_remote_id
                         );
+                        spawn_low_ceirgo_balance_check(state);
                     }
                     "failed" | "cancelled" | "refunded" => {
                         let reason: String = err_msg
@@ -234,6 +235,7 @@ pub async fn process_order_after_payment(
                             "[ProcessOrder] Order {}: CeirGO async {} (remote_id={})",
                             order_id, remote_status, stored_remote_id
                         );
+                        spawn_low_ceirgo_balance_check(state);
                     }
                 }
             }
@@ -522,19 +524,22 @@ pub async fn apply_warranty_on_success(db: &sqlx::MySqlPool, order_id: &str) -> 
     Ok(())
 }
 
+async fn load_low_ceir_balance_threshold(db: &sqlx::MySqlPool) -> f64 {
+    sqlx::query_scalar::<_, String>(
+        "SELECT value FROM system_settings WHERE key_name = 'low_ceir_balance_threshold' LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|v| v.trim().parse::<f64>().ok())
+    .unwrap_or(crate::services::telegram::DEFAULT_LOW_CEIR_BALANCE_THRESHOLD)
+}
+
 fn spawn_low_ceir_balance_check(state: &Arc<AppState>) {
     let st = state.clone();
     tokio::spawn(async move {
-        let threshold: f64 = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM system_settings WHERE key_name = 'low_ceir_balance_threshold' LIMIT 1",
-        )
-        .fetch_optional(&st.db)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .unwrap_or(crate::services::telegram::DEFAULT_LOW_CEIR_BALANCE_THRESHOLD);
-
+        let threshold = load_low_ceir_balance_threshold(&st.db).await;
         if threshold <= 0.0 {
             return;
         }
@@ -548,6 +553,25 @@ fn spawn_low_ceir_balance_check(state: &Arc<AppState>) {
             if let Some(bal) = credit {
                 st.telegram.notify_low_ceir_balance_if_needed(bal, threshold).await;
             }
+        }
+    });
+}
+
+fn spawn_low_ceirgo_balance_check(state: &Arc<AppState>) {
+    if !state.ceirgo.is_configured() {
+        return;
+    }
+    let st = state.clone();
+    tokio::spawn(async move {
+        let threshold = load_low_ceir_balance_threshold(&st.db).await;
+        if threshold <= 0.0 {
+            return;
+        }
+
+        if let Ok(wallet) = st.ceirgo.get_balance().await {
+            st.telegram
+                .notify_low_ceirgo_balance_if_needed(wallet.balance, threshold)
+                .await;
         }
     });
 }

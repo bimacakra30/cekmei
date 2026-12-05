@@ -51,21 +51,12 @@ const CATEGORY_CONFIG: Record<string, {
   },
 };
 
-function serviceIdToSlug(serviceId: string): string {
-  return serviceId
-    .replace(/^\//, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
 function dbServiceToService(dbSvc: DbService, categorySlug: string): Service {
   const config = CATEGORY_CONFIG[categorySlug];
   const isCeir = categorySlug === "cek-imei";
 
   return {
-    id: serviceIdToSlug(dbSvc.service_id),
+    id: dbSvc.service_id,
     category: isCeir ? "CEIR" : categorySlug === "unblock-imei" ? "UNLOCK_IMEI" : "GSM",
     name: dbSvc.service_name,
     description: dbSvc.service_name,

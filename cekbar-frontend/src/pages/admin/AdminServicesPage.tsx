@@ -1,5 +1,5 @@
 import { formatRupiah } from "@/lib/utils";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Search,
   RefreshCw,
@@ -41,7 +41,7 @@ interface ServiceRow {
 const CATEGORY_OPTIONS = [
   { value: null, label: "Tidak ada" },
   { value: "cek-imei", label: "Cek IMEI" },
-  { value: "unblock-imei", label: "Unblock IMEI" },
+  { value: "unblock-imei", label: "Layanan Server" },
   { value: "gsm-service", label: "GSM Service" },
 ] as const;
 
@@ -75,8 +75,8 @@ export default function AdminLayananPage() {
   const [editingWarrantyId, setEditingWarrantyId] = useState<number | null>(null);
   const [editWarrantyDays, setEditWarrantyDays] = useState("");
   const [savingId, setSavingId] = useState<number | null>(null);
-  const [autoSynced, setAutoSynced] = useState(false);
   const [lastSyncedInfo, setLastSyncedInfo] = useState<string | null>(null);
+  const initializedRef = useRef(false);
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [batchLoading, setBatchLoading] = useState(false);
@@ -146,7 +146,6 @@ export default function AdminLayananPage() {
         }
 
         if (status.isStale && !cancelled) {
-          setAutoSynced(true);
           setSyncing(true);
           setSyncResult(null);
 
@@ -163,13 +162,16 @@ export default function AdminLayananPage() {
               setSyncResult(`✗ Auto-sync gagal: ${syncData.error}`);
             }
             setSyncing(false);
+            initializedRef.current = true;
             fetchServices();
           }
-        } else {
+        } else if (!cancelled) {
+          initializedRef.current = true;
           fetchServices();
         }
       } catch {
         if (!cancelled) {
+          initializedRef.current = true;
           fetchServices();
         }
       }
@@ -181,15 +183,9 @@ export default function AdminLayananPage() {
   }, []);
 
   useEffect(() => {
-    if (autoSynced || !loading) {
-      fetchServices();
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterGroup, searchQuery]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [filterGroup, searchQuery, perPage]);
+    if (!initializedRef.current) return;
+    fetchServices();
+  }, [fetchServices]);
 
   async function handleSync() {
     setSyncing(true);
@@ -604,13 +600,19 @@ export default function AdminLayananPage() {
               type="text"
               placeholder="Cari layanan..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full pl-9 pr-4 py-2 text-sm bg-card border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-primary/30 focus:border-brand-primary transition-colors"
             />
           </div>
           <select
             value={filterGroup}
-            onChange={(e) => setFilterGroup(e.target.value)}
+            onChange={(e) => {
+              setFilterGroup(e.target.value);
+              setCurrentPage(1);
+            }}
             className="text-sm bg-card border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-2 focus:ring-brand-primary/30"
           >
             <option value="ALL">Semua Grup</option>
@@ -728,7 +730,7 @@ export default function AdminLayananPage() {
             <caption className="sr-only">Daftar layanan</caption>
             <thead>
               <tr className="border-b border-border bg-muted/30">
-                <th className="px-4 py-3 w-10">
+                <th className="px-3 py-3 w-10">
                   <button
                     onClick={toggleSelectAll}
                     disabled={loading || services.length === 0}
@@ -744,16 +746,16 @@ export default function AdminLayananPage() {
                     )}
                   </button>
                 </th>
-                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Layanan</th>
-                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Grup</th>
-                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Kategori</th>
-                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Beli</th>
-                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Jual</th>
-                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Harga Reseller</th>
-                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Margin</th>
-                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Garansi</th>
-                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3">Status</th>
-                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-5 py-3 w-16">Aksi</th>
+                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap min-w-[200px]">Layanan</th>
+                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Grup</th>
+                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Kategori</th>
+                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Harga Beli</th>
+                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Harga Jual</th>
+                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Reseller</th>
+                <th className="text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Margin</th>
+                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Garansi</th>
+                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 whitespace-nowrap">Status</th>
+                <th className="text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-3 py-3 w-16 whitespace-nowrap">Aksi</th>
               </tr>
             </thead>
             <tbody>
@@ -790,7 +792,7 @@ export default function AdminLayananPage() {
                           : "hover:bg-muted/20"
                       }`}
                     >
-                      <td className="px-4 py-3.5">
+                      <td className="px-3 py-3">
                         <button
                           onClick={() => toggleSelectOne(service.id)}
                           className="flex items-center justify-center text-muted-foreground hover:text-brand-primary transition-colors focus-visible:ring-2 focus-visible:ring-brand-primary/50 focus-visible:ring-offset-1 rounded"
@@ -803,14 +805,14 @@ export default function AdminLayananPage() {
                         </button>
                       </td>
 
-                      <td className="px-5 py-3.5">
+                      <td className="px-3 py-3 max-w-[240px]">
                         <div>
-                          <p className="text-sm font-medium text-foreground">{service.service_name}</p>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <p className="text-[11px] text-muted-foreground font-mono">{service.service_id}</p>
+                          <p className="text-sm font-medium text-foreground truncate" title={service.service_name}>{service.service_name}</p>
+                          <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                            <p className="text-[11px] text-muted-foreground font-mono truncate" title={service.service_id}>{service.service_id}</p>
                             {service.api_provider && (
                               <span
-                                className={`inline-flex px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wide ${
+                                className={`inline-flex px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide shrink-0 ${
                                   service.api_provider === "ceirgo"
                                     ? "bg-teal-500/15 text-teal-700 dark:text-teal-300"
                                     : service.api_provider === "ceir"
@@ -824,12 +826,12 @@ export default function AdminLayananPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="px-5 py-3.5 text-center">
-                        <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <span className="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 whitespace-nowrap">
                           {service.group_name}
                         </span>
                       </td>
-                      <td className="px-5 py-3.5 text-center">
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
                         <select
                           value={service.category ?? ""}
                           onChange={async (e) => {
@@ -848,7 +850,7 @@ export default function AdminLayananPage() {
                               setSavingId(null);
                             }
                           }}
-                          className="text-[11px] font-medium bg-transparent border border-border rounded-md px-1.5 py-0.5 text-foreground focus:outline-none focus:ring-1 focus:ring-brand-primary cursor-pointer"
+                          className="text-[11px] font-medium bg-transparent border border-border rounded-md px-2 py-1 text-foreground focus:outline-none focus:ring-1 focus:ring-brand-primary cursor-pointer"
                         >
                           <option value="">—</option>
                           {CATEGORY_OPTIONS.filter(o => o.value !== null).map(o => (
@@ -856,10 +858,10 @@ export default function AdminLayananPage() {
                           ))}
                         </select>
                       </td>
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums">
                         <span className="text-sm text-muted-foreground">{formatRupiah(service.buy_price)}</span>
                       </td>
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums">
                         {isEditing ? (
                           <div className="flex items-center gap-1.5 justify-end">
                             <input
@@ -889,10 +891,11 @@ export default function AdminLayananPage() {
                           <button
                             onClick={() => {
                               setEditingResellerId(null);
+                              setEditingWarrantyId(null);
                               setEditingId(service.id);
                               setEditSellPrice(String(service.sell_price));
                             }}
-                            className="text-sm font-medium text-foreground hover:text-brand-primary transition-colors cursor-pointer"
+                            className="text-sm font-medium text-foreground hover:text-brand-primary transition-colors cursor-pointer whitespace-nowrap"
                             title="Klik untuk edit harga jual"
                           >
                             {service.sell_price > 0 ? formatRupiah(service.sell_price) : (
@@ -901,7 +904,7 @@ export default function AdminLayananPage() {
                           </button>
                         )}
                       </td>
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums">
                         {editingResellerId === service.id ? (
                           <div className="flex items-center gap-1.5 justify-end">
                             <input
@@ -933,30 +936,31 @@ export default function AdminLayananPage() {
                           <button
                             onClick={() => {
                               setEditingId(null);
+                              setEditingWarrantyId(null);
                               setEditingResellerId(service.id);
                               setEditResellerPrice(service.reseller_price != null && service.reseller_price > 0 ? String(service.reseller_price) : "");
                             }}
-                            className="text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                            className="text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
                             title="Klik untuk edit harga reseller"
                           >
                             {service.reseller_price != null && service.reseller_price > 0 ? (
                               formatRupiah(service.reseller_price)
                             ) : (
-                              <span className="text-muted-foreground text-xs font-normal">Ikut harga jual</span>
+                              <span className="text-muted-foreground text-xs font-normal">Ikut jual</span>
                             )}
                           </button>
                         )}
                       </td>
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums">
                         {service.sell_price > 0 ? (
-                          <span className={`text-sm font-medium ${margin >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}`}>
+                          <span className={`text-sm font-medium whitespace-nowrap ${margin >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}`}>
                             {margin >= 0 ? "+" : ""}{formatRupiah(margin)} ({marginPercent}%)
                           </span>
                         ) : (
                           <span className="text-xs text-muted-foreground">—</span>
                         )}
                       </td>
-                      <td className="px-5 py-3.5 text-center">
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
                         {editingWarrantyId === service.id ? (
                           <div className="flex items-center gap-1 justify-center">
                             <input
@@ -1006,11 +1010,11 @@ export default function AdminLayananPage() {
                           </button>
                         )}
                       </td>
-                      <td className="px-5 py-3.5 text-center">
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
                         <button
                           onClick={() => toggleActive(service)}
                           disabled={savingId === service.id}
-                          className="inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 group focus-visible:ring-2 focus-visible:ring-brand-primary/50 focus-visible:ring-offset-1 rounded"
+                          className="inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 group focus-visible:ring-2 focus-visible:ring-brand-primary/50 focus-visible:ring-offset-1 rounded whitespace-nowrap"
                           title={service.is_active ? "Klik untuk nonaktifkan" : "Klik untuk aktifkan"}
                           role="switch"
                           aria-checked={!!service.is_active}
@@ -1028,7 +1032,7 @@ export default function AdminLayananPage() {
                           </span>
                         </button>
                       </td>
-                      <td className="px-5 py-3.5 text-center">
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             onClick={() => openEditDrawer(service)}
@@ -1062,7 +1066,10 @@ export default function AdminLayananPage() {
             <span>Tampilkan</span>
             <select
               value={perPage}
-              onChange={(e) => setPerPage(Number(e.target.value))}
+              onChange={(e) => {
+                setPerPage(Number(e.target.value));
+                setCurrentPage(1);
+              }}
               className="bg-card border border-border rounded-lg px-2 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand-primary/30"
             >
               <option value={10}>10</option>

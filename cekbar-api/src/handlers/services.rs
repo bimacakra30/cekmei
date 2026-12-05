@@ -41,7 +41,7 @@ async fn list_public(
     let is_reseller = caller_role == "reseller";
     let can_see_reseller_price = matches!(caller_role.as_str(), "reseller" | "admin" | "superadmin");
 
-    let mut where_clause = "category IS NOT NULL".to_string();
+    let mut where_clause = "category IS NOT NULL AND is_active = true AND sell_price > 0".to_string();
     let mut binds: Vec<String> = Vec::new();
 
     if let Some(ref group) = q.group {

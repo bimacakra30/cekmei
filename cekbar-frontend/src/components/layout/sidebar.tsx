@@ -100,7 +100,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   };
 
   useEffect(() => {
-    const CACHE_KEY = "sidebar_services_v2";
+    const CACHE_KEY = "sidebar_services_v3";
     const CACHE_TTL = 5 * 60 * 1000;
 
     async function fetchServices() {
@@ -118,23 +118,29 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         const res = await fetch("/api/services");
         const data = await res.json();
         if (res.ok && data.services?.length > 0) {
-
-          const grouped: Record<string, DbService[]> = {};
-          for (const svc of data.services) {
-            const rawGroup = svc.group_name || "Layanan";
-            const displayGroup =
-              rawGroup.toLowerCase().includes("unblock") || rawGroup.toLowerCase().includes("roamer")
-                ? "Layanan Server"
-                : rawGroup;
-            if (!grouped[displayGroup]) grouped[displayGroup] = [];
-            grouped[displayGroup].push(svc);
-          }
-
+          const categoryGroupName: Record<string, string> = {
+            "cek-imei": "CEIR Services",
+            "unblock-imei": "Layanan Server",
+            "gsm-service": "GSM Services",
+          };
           const categoryLabels: Record<string, string> = {
             "cek-imei": "Cek IMEI",
             "unblock-imei": "Layanan Server",
             "gsm-service": "GSM Service",
           };
+
+          const grouped: Record<string, DbService[]> = {};
+          for (const svc of data.services) {
+            if (!svc.category) continue;
+            const rawGroup = svc.group_name || "Layanan";
+            const displayGroup =
+              categoryGroupName[svc.category] ||
+              (rawGroup.toLowerCase().includes("unblock") || rawGroup.toLowerCase().includes("roamer")
+                ? "Layanan Server"
+                : rawGroup);
+            if (!grouped[displayGroup]) grouped[displayGroup] = [];
+            grouped[displayGroup].push(svc);
+          }
 
           const groups: NavGroup[] = Object.entries(grouped).map(([groupName, services]) => {
             const seenCategories = new Set<string>();

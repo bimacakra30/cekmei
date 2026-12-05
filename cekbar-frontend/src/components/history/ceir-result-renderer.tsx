@@ -1,22 +1,29 @@
 import { formatRupiah } from "@/lib/utils";
 
 type CeirResults = {
+  provider?: string;
   ceir_order_id?: string;
+  ceirgo_order_id?: number;
+  reference_id?: string | null;
   service_id?: number;
+  service_code?: string;
+  status?: string;
   result?: unknown;
   processed?: number;
   total_potong?: number;
   transaction_id?: string;
   error?: string;
+  error_message?: string | null;
   errorCode?: string;
 };
 
 export function CeirResultRenderer({ results }: { results: CeirResults }) {
-  if (results.error) {
+  const errText = results.error || results.error_message;
+  if (results.error || (results.provider === "ceirgo" && results.status === "failed" && errText)) {
     return (
       <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 rounded-lg px-3 py-2.5">
         <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-          Gagal: {results.error}
+          Gagal: {errText}
         </p>
         {results.errorCode && (
           <p className="text-[10px] text-red-500/70 mt-0.5 font-mono">{results.errorCode}</p>
@@ -28,10 +35,14 @@ export function CeirResultRenderer({ results }: { results: CeirResults }) {
   const serviceId = results.service_id;
   const result = results.result;
 
-  if (!result) {
+  if (result === null || result === undefined) {
     return (
       <p className="text-[11px] text-muted-foreground">Hasil belum tersedia</p>
     );
+  }
+
+  if (results.provider === "ceirgo") {
+    return <CeirgoResult result={result} referenceId={results.reference_id} />;
   }
 
   switch (serviceId) {
@@ -310,6 +321,120 @@ function BeaCukaiResult({
       )}
     </div>
   );
+}
+
+function CeirgoResult({ result, referenceId }: { result: unknown; referenceId?: string | null }) {
+  // Unwrap common CeirGO envelope shapes: { items: [...] } | { results: [...] } | { data: ... } | direct
+  const unwrapped = (() => {
+    if (result && typeof result === "object" && !Array.isArray(result)) {
+      const obj = result as Record<string, unknown>;
+      if (Array.isArray(obj.items)) return obj.items;
+      if (Array.isArray(obj.results)) return obj.results;
+      if (obj.data !== undefined && obj.data !== null) return obj.data;
+    }
+    return result;
+  })();
+
+  // 1. Status map: { REGISTERED: ["..."], UNKNOWN: ["..."] }
+  if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+    const entries = Object.entries(unwrapped as Record<string, unknown>);
+    const isStatusMap =
+      entries.length > 0 &&
+      entries.every(([, v]) => Array.isArray(v) && v.every((x) => typeof x === "string"));
+    if (isStatusMap) {
+      return <StatusResult result={unwrapped} />;
+    }
+  }
+
+  // 2. History array: [{ imei, history: [...] }]
+  if (
+    Array.isArray(unwrapped) &&
+    unwrapped.length > 0 &&
+    unwrapped.every(
+      (x) => x && typeof x === "object" && "imei" in x && Array.isArray((x as { history?: unknown }).history)
+    )
+  ) {
+    return <HistoryResult result={unwrapped} />;
+  }
+
+  // 3. Array of IMEI result objects: [{ imei, status, ... }]
+  if (Array.isArray(unwrapped) && unwrapped.length > 0 && unwrapped.every((x) => x && typeof x === "object")) {
+    const badgeColor = (st: string) => {
+      const u = st.toUpperCase();
+      if (u === "REGISTERED" || u === "ROAMER" || u === "SUCCESS" || u.includes("AKTIF") || u.includes("TERDAFTAR")) {
+        return "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10";
+      }
+      if (u === "UNREGISTERED" || u === "NOT_ROAMER" || u === "ERROR" || u === "FAILED" || u.includes("BLOCK") || u.includes("GAGAL")) {
+        return "text-red-600 dark:text-red-400 bg-red-500/10";
+      }
+      if (u === "UNKNOWN" || u === "EXPIRED") {
+        return "text-amber-600 dark:text-amber-400 bg-amber-500/10";
+      }
+      return "text-muted-foreground bg-muted";
+    };
+
+    return (
+      <div className="space-y-2">
+        {(unwrapped as Record<string, unknown>[]).map((item, idx) => {
+          const imei = String(item.imei ?? item.device ?? `#${idx + 1}`);
+          const status = item.status != null ? String(item.status) : null;
+          const extras = Object.entries(item).filter(
+            ([k, v]) => !["imei", "status"].includes(k) && v !== null && v !== undefined && v !== ""
+          );
+          return (
+            <div key={idx} className="bg-card border border-border rounded-lg px-3 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-mono font-semibold text-foreground">{imei}</span>
+                {status && (
+                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${badgeColor(status)}`}>
+                    {status.toUpperCase()}
+                  </span>
+                )}
+              </div>
+              {extras.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-1 border-t border-border/60 text-[11px]">
+                  {extras.map(([k, v]) => (
+                    <div key={k} className="flex items-start justify-between gap-2">
+                      <span className="text-muted-foreground capitalize">{k.replace(/_/g, " ")}:</span>
+                      <span className="font-mono text-foreground text-right break-all">
+                        {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {referenceId && (
+          <p className="text-[10px] font-mono text-muted-foreground">Ref: {referenceId}</p>
+        )}
+      </div>
+    );
+  }
+
+  // 4. Key-value object fallback
+  if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+    const entries = Object.entries(unwrapped as Record<string, unknown>).filter(
+      ([, v]) => v !== null && v !== undefined && v !== ""
+    );
+    if (entries.length > 0) {
+      return (
+        <div className="bg-card border border-border rounded-lg px-3.5 py-3 space-y-1.5 text-xs">
+          {entries.map(([k, v]) => (
+            <div key={k} className="flex items-start justify-between gap-3 border-b border-border/40 last:border-0 pb-1.5 last:pb-0">
+              <span className="text-muted-foreground capitalize shrink-0">{k.replace(/_/g, " ")}</span>
+              <span className="font-mono text-foreground text-right break-all">
+                {typeof v === "object" ? JSON.stringify(v) : String(v)}
+              </span>
+            </div>
+          ))}
+        </div>
+      );
+    }
+  }
+
+  return <GenericResult result={result} />;
 }
 
 function GenericResult({ result }: { result: unknown }) {

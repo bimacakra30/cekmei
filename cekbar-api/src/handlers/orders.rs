@@ -70,7 +70,7 @@ async fn create(
 
     // Fetch service
     let service: Option<ServiceRow> = sqlx::query_as(
-        "SELECT service_id, service_name, category, CAST(sell_price AS CHAR) as sell_price, CAST(reseller_price AS CHAR) as reseller_price, CAST(buy_price AS CHAR) as buy_price, warranty_days, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
+        "SELECT service_id, service_name, category, CAST(sell_price AS CHAR) as sell_price, CAST(reseller_price AS CHAR) as reseller_price, CAST(buy_price AS CHAR) as buy_price, warranty_days, max_qty, is_active, api_provider, api_type FROM services WHERE service_id = ? LIMIT 1"
     )
     .bind(&body.service_id)
     .fetch_optional(&state.db)
@@ -82,7 +82,17 @@ async fn create(
         return Err(AppError::BadRequest("Layanan sedang tidak tersedia".into()));
     }
 
-    let max_imeis = if service.api_type.as_deref() == Some("roamer") { 5 } else { 10 };
+    let max_imeis: usize = if service.api_provider == "ceirgo" {
+        if service.api_type.as_deref() == Some("ceirgo_imei") {
+            1
+        } else {
+            service.max_qty.trim().parse::<usize>().ok().filter(|&n| n >= 1 && n <= 10).unwrap_or(10)
+        }
+    } else if service.api_type.as_deref() == Some("roamer") {
+        5
+    } else {
+        10
+    };
     if unique_imeis.len() > max_imeis {
         return Err(AppError::BadRequest(format!(
             "Maksimal {} IMEI per order untuk layanan ini",
@@ -118,13 +128,37 @@ async fn create(
 
     let imei_count = unique_imeis.len() as f64;
 
-    // CEIR balance check
+    // CEIRID balance check
     if service.api_provider == "ceir" {
         let total_buy = imei_count * buy_price;
         match state.ceirid.get_balance().await {
             Ok(balance) => {
                 let credit = crate::services::ceirid_client::extract_credit(&balance).unwrap_or(0.0);
                 if credit < total_buy {
+                    return Err(AppError::BadRequest(
+                        "Layanan sedang tidak tersedia untuk saat ini. Silakan hubungi admin.".into(),
+                    ));
+                }
+            }
+            Err(_) => {
+                return Err(AppError::BadRequest(
+                    "Tidak dapat memverifikasi ketersediaan layanan. Silakan coba beberapa saat lagi.".into(),
+                ));
+            }
+        }
+    }
+
+    // CeirGO balance check
+    if service.api_provider == "ceirgo" {
+        if !state.ceirgo.is_configured() {
+            return Err(AppError::BadRequest(
+                "Layanan CeirGO sedang tidak tersedia untuk saat ini. Silakan hubungi admin.".into(),
+            ));
+        }
+        let total_buy = imei_count * buy_price;
+        match state.ceirgo.get_balance().await {
+            Ok(bal) => {
+                if bal.balance < total_buy {
                     return Err(AppError::BadRequest(
                         "Layanan sedang tidak tersedia untuk saat ini. Silakan hubungi admin.".into(),
                     ));
@@ -558,7 +592,7 @@ async fn refresh_status(
 ) -> AppResult<Json<serde_json::Value>> {
     let row: Option<RefreshRow> = sqlx::query_as(
         r#"SELECT o.order_id, o.service_id, o.user_id, o.status, o.ceir_order_id, o.roamer_months, o.status_note, o.admin_note, CAST(o.results AS CHAR) as results,
-                  s.api_type
+                  s.api_provider, s.api_type
            FROM orders o
            LEFT JOIN services s ON s.service_id = o.service_id
            WHERE o.order_id = ? AND o.user_id = ?
@@ -570,6 +604,7 @@ async fn refresh_status(
     .await?;
 
     let order = row.ok_or_else(|| AppError::NotFound("Order tidak ditemukan".into()))?;
+    let api_provider = order.api_provider.clone().unwrap_or_default();
     let api_type = order.api_type.unwrap_or_default();
 
     // Final status
@@ -585,6 +620,75 @@ async fn refresh_status(
             "results": results,
             "final": true
         })));
+    }
+
+    // CeirGO status poll
+    if api_provider == "ceirgo" || order.ceir_order_id.as_deref().map(|s| s.starts_with("CEIRGO-")).unwrap_or(false) {
+        if let Some(ref stored_id) = order.ceir_order_id {
+            let remote_id = stored_id.strip_prefix("CEIRGO-").unwrap_or(stored_id);
+            if !remote_id.is_empty() && state.ceirgo.is_configured() {
+                let remote = state.ceirgo.get_order(remote_id).await?;
+                let remote_status = remote
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("processing");
+                let new_status = crate::services::ceirgo_client::map_ceirgo_status_to_local(remote_status);
+                let note_opt = remote
+                    .get("error_message")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| remote.get("note").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()));
+                let status_note = note_opt.unwrap_or(match new_status {
+                    "SUCCESS" => "Pesanan selesai diproses",
+                    "FAILED" => "Pesanan gagal diproses",
+                    _ => "Sedang diproses di server...",
+                });
+
+                let envelope = json!({
+                    "provider": "ceirgo",
+                    "service_code": order.service_id.strip_prefix("ceirgo-").unwrap_or(&order.service_id),
+                    "ceirgo_order_id": remote.get("id"),
+                    "reference_id": remote.get("reference_id"),
+                    "status": remote_status,
+                    "result": remote.get("result_payload").cloned().unwrap_or(serde_json::Value::Null),
+                    "error_message": remote.get("error_message"),
+                });
+
+                if new_status != order.status || remote.get("result_payload").map(|v| !v.is_null()).unwrap_or(false) {
+                    let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+                    sqlx::query(&format!(
+                        "UPDATE orders SET status = ?, status_note = ?, results = ?, completed_at = COALESCE(completed_at, {}) WHERE order_id = ?",
+                        completed
+                    ))
+                    .bind(new_status)
+                    .bind(status_note)
+                    .bind(serde_json::to_string(&envelope).unwrap_or_default())
+                    .bind(&order_id)
+                    .execute(&state.db)
+                    .await?;
+
+                    if new_status == "SUCCESS" {
+                        let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &order_id).await;
+                    }
+                    let refunded = if new_status == "FAILED" {
+                        crate::services::wallet_service::refund_order_if_needed(&state, &order_id, Some(status_note))
+                            .await
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    state.broadcast_order_by_id(&order_id, refunded).await;
+                }
+
+                return Ok(Json(json!({
+                    "orderId": order.order_id,
+                    "status": new_status,
+                    "statusNote": status_note,
+                    "results": envelope,
+                    "final": new_status == "SUCCESS" || new_status == "FAILED"
+                })));
+            }
+        }
     }
 
     // Roamer status poll
@@ -698,6 +802,7 @@ struct ServiceRow {
     reseller_price: Option<String>,
     buy_price: String,
     warranty_days: i32,
+    max_qty: String,
     is_active: bool,
     api_provider: String,
     api_type: Option<String>,
@@ -761,6 +866,7 @@ struct RefreshRow {
     status_note: Option<String>,
     admin_note: Option<String>,
     results: Option<String>,
+    api_provider: Option<String>,
     api_type: Option<String>,
 }
 

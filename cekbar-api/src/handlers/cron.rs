@@ -178,5 +178,86 @@ async fn process_pending(state: &Arc<AppState>) -> Result<(), String> {
         }
     }
 
+    // 3. Poll active CeirGO orders (fallback for missed webhooks)
+    if state.ceirgo.is_configured() {
+        let ceirgo_rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT o.order_id, o.ceir_order_id, o.status, o.service_id \
+             FROM orders o \
+             WHERE o.status IN ('PENDING', 'PROCESSING') AND o.is_manual_order = 0 \
+             AND o.ceir_order_id LIKE 'CEIRGO-%' \
+             AND o.updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MINUTE) \
+             LIMIT 20"
+        )
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for (order_id, stored_id, current_status, service_id) in &ceirgo_rows {
+            let remote_id = stored_id.strip_prefix("CEIRGO-").unwrap_or(stored_id);
+            if remote_id.is_empty() {
+                continue;
+            }
+            if let Ok(remote) = state.ceirgo.get_order(remote_id).await {
+                let remote_status = remote
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("processing");
+                let new_status = crate::services::ceirgo_client::map_ceirgo_status_to_local(remote_status);
+                let has_result = remote.get("result_payload").map(|v| !v.is_null()).unwrap_or(false);
+
+                if new_status != current_status.as_str() || (new_status == "SUCCESS" && has_result) {
+                    let note_opt = remote
+                        .get("error_message")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| remote.get("note").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()));
+                    let status_note = note_opt.unwrap_or(match new_status {
+                        "SUCCESS" => "Pesanan selesai diproses",
+                        "FAILED" => "Pesanan gagal diproses di CeirGO",
+                        _ => "Sedang diproses di server...",
+                    });
+                    let envelope = serde_json::json!({
+                        "provider": "ceirgo",
+                        "service_code": service_id.strip_prefix("ceirgo-").unwrap_or(service_id),
+                        "ceirgo_order_id": remote.get("id"),
+                        "reference_id": remote.get("reference_id"),
+                        "status": remote_status,
+                        "result": remote.get("result_payload").cloned().unwrap_or(serde_json::Value::Null),
+                        "error_message": remote.get("error_message"),
+                    });
+
+                    let completed = if new_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+                    let _ = sqlx::query(&format!(
+                        "UPDATE orders SET status = ?, status_note = ?, results = ?, completed_at = COALESCE(completed_at, {}) WHERE order_id = ?",
+                        completed
+                    ))
+                    .bind(new_status)
+                    .bind(status_note)
+                    .bind(serde_json::to_string(&envelope).unwrap_or_default())
+                    .bind(order_id)
+                    .execute(&state.db)
+                    .await;
+
+                    if new_status == "SUCCESS" {
+                        let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, order_id).await;
+                    }
+                    let refunded = if new_status == "FAILED" {
+                        crate::services::wallet_service::refund_order_if_needed(
+                            state,
+                            order_id,
+                            Some(status_note),
+                        )
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    state.broadcast_order_by_id(order_id, refunded).await;
+                    tracing::info!("Cron: synced CeirGO order {} ({}) -> {}", order_id, stored_id, new_status);
+                }
+            }
+        }
+    }
+
     Ok(())
 }

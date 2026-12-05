@@ -90,6 +90,169 @@ pub async fn process_order_after_payment(
         return Ok(());
     }
 
+    // CeirGO REST API order
+    if api_provider == "ceirgo" {
+        if api_service_id.is_empty() {
+            return Err(AppError::Internal("Kode layanan CeirGO belum diatur".into()));
+        }
+        if !state.ceirgo.is_configured() {
+            return Err(AppError::Internal("CeirGO API belum dikonfigurasi".into()));
+        }
+
+        let imei_list: Vec<String> = serde_json::from_str(&order.imei_list).unwrap_or_default();
+        if imei_list.is_empty() {
+            return Err(AppError::BadRequest("Daftar IMEI kosong".into()));
+        }
+
+        let claim = sqlx::query(
+            "UPDATE orders SET status = 'PROCESSING' WHERE order_id = ? AND status = 'PENDING' AND (ceir_order_id IS NULL OR ceir_order_id = '')"
+        )
+        .bind(order_id)
+        .execute(&state.db)
+        .await?;
+
+        if claim.rows_affected() == 0 {
+            tracing::info!("[ProcessOrder] Order {}: already claimed by another task — skip", order_id);
+            return Ok(());
+        }
+
+        tracing::info!(
+            "[ProcessOrder] Order {}: CeirGO order, code={}, api_type={}, {} IMEI(s)",
+            order_id, api_service_id, api_type, imei_list.len()
+        );
+
+        let data_payload = crate::services::ceirgo_client::build_order_data(&api_type, &imei_list);
+
+        match state.ceirgo.create_order(&api_service_id, data_payload).await {
+            Ok(resp) => {
+                let remote_order_id = resp
+                    .get("order_id")
+                    .map(|v| match v {
+                        serde_json::Value::Number(n) => n.to_string(),
+                        serde_json::Value::String(s) => s.clone(),
+                        _ => String::new(),
+                    })
+                    .unwrap_or_default();
+                let stored_remote_id = if remote_order_id.is_empty() {
+                    String::new()
+                } else {
+                    format!("CEIRGO-{}", remote_order_id)
+                };
+
+                let remote_status = resp
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("pending")
+                    .to_lowercase();
+                let reference_id = resp.get("reference_id").and_then(|v| v.as_str());
+                let processed = resp.get("processed").and_then(|v| v.as_i64()).unwrap_or(0);
+                let processed_success = resp.get("processed_success").and_then(|v| v.as_i64()).unwrap_or(0);
+                let processed_error = resp.get("processed_error").and_then(|v| v.as_i64()).unwrap_or(0);
+                let err_msg = resp.get("error_message").and_then(|v| v.as_str());
+                let msg = resp.get("message").and_then(|v| v.as_str());
+
+                let envelope = serde_json::json!({
+                    "provider": "ceirgo",
+                    "service_code": api_service_id,
+                    "ceirgo_order_id": resp.get("order_id"),
+                    "reference_id": reference_id,
+                    "status": remote_status,
+                    "processed": processed,
+                    "processed_success": processed_success,
+                    "processed_error": processed_error,
+                    "result": resp.get("result").cloned().unwrap_or(serde_json::Value::Null),
+                    "error_message": err_msg,
+                });
+
+                match remote_status.as_str() {
+                    "success" | "completed" | "partial" => {
+                        let status_note = if remote_status == "partial" {
+                            Some(format!(
+                                "Sebagian berhasil ({}/{} IMEI){}",
+                                processed_success,
+                                processed.max(imei_list.len() as i64),
+                                err_msg.map(|e| format!(" · {}", e)).unwrap_or_default()
+                            ))
+                        } else {
+                            None
+                        };
+                        sqlx::query(
+                            "UPDATE orders SET status = 'SUCCESS', ceir_order_id = ?, results = ?, status_note = COALESCE(?, status_note), completed_at = UTC_TIMESTAMP() WHERE order_id = ?"
+                        )
+                        .bind(&stored_remote_id)
+                        .bind(serde_json::to_string(&envelope).unwrap_or_default())
+                        .bind(status_note.as_deref())
+                        .bind(order_id)
+                        .execute(&state.db)
+                        .await?;
+                        let _ = apply_warranty_on_success(&state.db, order_id).await;
+                        state.broadcast_order_by_id(order_id, false).await;
+                        tracing::info!(
+                            "[ProcessOrder] Order {}: CeirGO {} (remote_id={})",
+                            order_id, remote_status, stored_remote_id
+                        );
+                    }
+                    "failed" | "cancelled" | "refunded" => {
+                        let reason: String = err_msg
+                            .or(msg)
+                            .unwrap_or("Pesanan gagal diproses di CeirGO")
+                            .chars()
+                            .take(255)
+                            .collect();
+                        sqlx::query(
+                            "UPDATE orders SET status = 'FAILED', ceir_order_id = NULLIF(?, ''), status_note = ?, results = ? WHERE order_id = ?"
+                        )
+                        .bind(&stored_remote_id)
+                        .bind(&reason)
+                        .bind(serde_json::to_string(&envelope).unwrap_or_default())
+                        .bind(order_id)
+                        .execute(&state.db)
+                        .await?;
+                        state.broadcast_order_by_id(order_id, false).await;
+                        spawn_api_error_alert(state, order_id, &order.service_name, &reason);
+                        return Err(AppError::Internal(reason));
+                    }
+                    _ => {
+                        // pending / processing — will be updated via /api/webhooks/ceirgo or polling/cron
+                        let note: String = msg
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("Sedang diproses di server...")
+                            .chars()
+                            .take(255)
+                            .collect();
+                        sqlx::query(
+                            "UPDATE orders SET status = 'PROCESSING', ceir_order_id = ?, status_note = ?, results = ? WHERE order_id = ?"
+                        )
+                        .bind(&stored_remote_id)
+                        .bind(&note)
+                        .bind(serde_json::to_string(&envelope).unwrap_or_default())
+                        .bind(order_id)
+                        .execute(&state.db)
+                        .await?;
+                        state.broadcast_order_by_id(order_id, false).await;
+                        tracing::info!(
+                            "[ProcessOrder] Order {}: CeirGO async {} (remote_id={})",
+                            order_id, remote_status, stored_remote_id
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let msg: String = format!("Gagal: {}", e).chars().take(255).collect();
+                sqlx::query("UPDATE orders SET status = 'FAILED', status_note = ?, results = ? WHERE order_id = ?")
+                    .bind(&msg)
+                    .bind(json_err(&e.to_string()))
+                    .bind(order_id)
+                    .execute(&state.db)
+                    .await?;
+                state.broadcast_order_by_id(order_id, false).await;
+                spawn_api_error_alert(state, order_id, &order.service_name, &e.to_string());
+                return Err(e);
+            }
+        }
+        return Ok(());
+    }
+
     if api_provider != "ceir" || api_service_id.is_empty() {
         tracing::info!("[ProcessOrder] Order {}: provider={}, not ceir — skip", order_id, api_provider);
         return Ok(());

@@ -10,6 +10,11 @@ pub struct AppConfig {
     pub ceirid_api_key: String,
     pub ceirid_webhook_secret: String,
 
+    // CeirGO (side-by-side REST provider; optional until configured in .env)
+    pub ceirgo_api_url: String,
+    pub ceirgo_api_key: String,
+    pub ceirgo_webhook_secret: String,
+
     // GoPay
     pub gopay_api_url: String,
     pub gopay_api_key: String,
@@ -41,6 +46,10 @@ impl AppConfig {
             ceirid_api_url: env_required("CEIRID_API_URL"),
             ceirid_api_key: env_required("CEIRID_API_KEY"),
             ceirid_webhook_secret: env_required("CEIRID_WEBHOOK_SECRET"),
+
+            ceirgo_api_url: env_or("CEIRGO_API_URL", "https://ceirgo.id"),
+            ceirgo_api_key: env_or("CEIRGO_API_KEY", ""),
+            ceirgo_webhook_secret: env_or("CEIRGO_WEBHOOK_SECRET", ""),
 
             gopay_api_url: env_required("GOPAY_API_URL"),
             gopay_api_key: env_required("GOPAY_API_KEY"),

@@ -23,6 +23,8 @@ type Stats = {
   ordersToday: number;
   pendingOrders: number;
   ceirBalance: number | null;
+  ceirgoBalance?: number | null;
+  ceirgoConfigured?: boolean;
   totalUserBalance?: number;
   totalTopup?: number;
 };
@@ -280,7 +282,7 @@ export default function AdminDashboardPage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 ${stats.ceirgoBalance != null ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-4`}>
             <RevenueCard
               label={`Pendapatan Kotor · ${rangeLabel}`}
               value={stats.totalRevenue}
@@ -301,10 +303,18 @@ export default function AdminDashboardPage() {
             />
             {stats.ceirBalance !== null && (
               <RevenueCard
-                label="Saldo CEIR"
+                label="Saldo CEIRID"
                 value={stats.ceirBalance}
                 icon={CreditCard}
                 gradient="bg-gradient-to-br from-sky-700 to-sky-800"
+              />
+            )}
+            {stats.ceirgoBalance != null && (
+              <RevenueCard
+                label="Saldo CeirGO"
+                value={stats.ceirgoBalance}
+                icon={CreditCard}
+                gradient="bg-gradient-to-br from-teal-700 to-cyan-800"
               />
             )}
           </div>

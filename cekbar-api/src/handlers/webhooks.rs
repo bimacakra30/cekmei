@@ -16,6 +16,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/gopay", post(gopay))
         .route("/ceir", post(ceir))
+        .route("/ceirgo", post(ceirgo))
         .route("/telegram", post(telegram_webhook))
 }
 
@@ -326,6 +327,172 @@ async fn ceir(
         false
     };
 
+    state.broadcast_order_by_id(&local_order_id, refunded).await;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ── CeirGO Webhook ─────────────────────────────────────────────────────
+
+async fn ceirgo(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<serde_json::Value>> {
+    if !state.ceirgo.is_configured() {
+        return Err(AppError::Internal("CeirGO belum dikonfigurasi".into()));
+    }
+
+    let payload_str = String::from_utf8_lossy(&body);
+    let data: serde_json::Value = serde_json::from_str(&payload_str)
+        .map_err(|_| AppError::BadRequest("Invalid JSON".into()))?;
+
+    let order_id_num = data
+        .get("order_id")
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok())))
+        .ok_or_else(|| AppError::BadRequest("Missing order_id".into()))?;
+
+    let status_val = data
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if status_val.is_empty() {
+        return Err(AppError::BadRequest("Missing status".into()));
+    }
+
+    let signature = headers
+        .get("x-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+
+    if !state.ceirgo.verify_webhook_signature(
+        order_id_num,
+        &status_val,
+        data.get("total_price"),
+        data.get("charged_amount"),
+        signature,
+    ) {
+        tracing::error!("CeirGO webhook: invalid X-Signature for order_id={}", order_id_num);
+        return Err(AppError::Unauthorized);
+    }
+
+    let stored_remote_id = format!("CEIRGO-{}", order_id_num);
+    let existing: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT order_id, status, service_id FROM orders WHERE ceir_order_id = ? LIMIT 1",
+    )
+    .bind(&stored_remote_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (local_order_id, current_status, local_service_id) = match existing {
+        Some(e) => e,
+        None => {
+            tracing::warn!("CeirGO webhook: order not found for {}", stored_remote_id);
+            return Ok(Json(json!({ "ok": true, "message": "Order not found but acknowledged" })));
+        }
+    };
+
+    if current_status == "SUCCESS" || current_status == "FAILED" {
+        return Ok(Json(json!({ "ok": true, "message": "Already processed" })));
+    }
+
+    let db_status = crate::services::ceirgo_client::map_ceirgo_status_to_local(&status_val);
+
+    // If webhook doesn't carry `result`, fetch full order detail from CeirGO when completed/partial
+    let mut result_payload = data
+        .get("result")
+        .or_else(|| data.get("result_payload"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if db_status == "SUCCESS" && result_payload.is_null() {
+        if let Ok(detail) = state.ceirgo.get_order(&order_id_num.to_string()).await {
+            if let Some(rp) = detail.get("result_payload") {
+                result_payload = rp.clone();
+            }
+        }
+    }
+
+    let err_msg = data
+        .get("error_message")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let processed = data.get("processed").and_then(|v| v.as_i64()).unwrap_or(0);
+    let processed_success = data.get("processed_success").and_then(|v| v.as_i64()).unwrap_or(0);
+    let processed_error = data.get("processed_error").and_then(|v| v.as_i64()).unwrap_or(0);
+    let service_code = data
+        .get("service_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| local_service_id.strip_prefix("ceirgo-").unwrap_or(&local_service_id));
+
+    let status_note = match status_val.as_str() {
+        "partial" => format!(
+            "Sebagian berhasil ({}/{} IMEI){}",
+            processed_success,
+            processed.max(1),
+            err_msg.map(|e| format!(" · {}", e)).unwrap_or_default()
+        ),
+        "success" | "completed" => "Pesanan selesai diproses".to_string(),
+        "failed" | "cancelled" | "refunded" => err_msg
+            .unwrap_or("Pesanan gagal diproses di CeirGO")
+            .chars()
+            .take(255)
+            .collect(),
+        _ => "Sedang diproses di server...".to_string(),
+    };
+
+    let envelope = json!({
+        "provider": "ceirgo",
+        "service_code": service_code,
+        "ceirgo_order_id": order_id_num,
+        "reference_id": data.get("reference_id"),
+        "status": status_val,
+        "processed": processed,
+        "processed_success": processed_success,
+        "processed_error": processed_error,
+        "result": result_payload,
+        "error_message": err_msg,
+    });
+
+    let completed = if db_status == "SUCCESS" { "UTC_TIMESTAMP()" } else { "NULL" };
+    sqlx::query(&format!(
+        "UPDATE orders SET status = ?, status_note = ?, results = ?, completed_at = COALESCE(completed_at, {}) WHERE order_id = ?",
+        completed
+    ))
+    .bind(db_status)
+    .bind(&status_note)
+    .bind(serde_json::to_string(&envelope).unwrap_or_default())
+    .bind(&local_order_id)
+    .execute(&state.db)
+    .await?;
+
+    if db_status == "SUCCESS" {
+        let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &local_order_id).await;
+    }
+
+    let refunded = if db_status == "FAILED" {
+        match crate::services::wallet_service::refund_order_if_needed(
+            &state,
+            &local_order_id,
+            Some(&status_note),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!("CeirGO webhook: auto-refund failed for order {}: {}", local_order_id, e);
+                false
+            }
+        }
+    } else {
+        false
+    };
+
+    tracing::info!(
+        "CeirGO webhook: order {} ({}) -> {}",
+        local_order_id, stored_remote_id, db_status
+    );
     state.broadcast_order_by_id(&local_order_id, refunded).await;
 
     Ok(Json(json!({ "ok": true })))
@@ -782,6 +949,16 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
                 Err(_) => "Gagal fetch".into(),
             };
 
+            let ceirgo_line = if state.ceirgo.is_configured() {
+                let txt = match state.ceirgo.get_balance().await {
+                    Ok(b) => format_price(b.balance),
+                    Err(_) => "Gagal fetch".into(),
+                };
+                format!("\n⚡ Saldo CeirGO: <b>{}</b>", txt)
+            } else {
+                String::new()
+            };
+
             let reply = format!(
                 "📊 <b>Statistik Cekbar — Hari Ini</b>\n\n\
                  💰 Omzet Kotor: <b>{}</b>\n\
@@ -791,7 +968,7 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
                  ⏳ Order Manual Aktif: <b>{}</b>\n\n\
                  💳 Top Up Lunas Hari Ini: <b>{}</b>\n\
                  🏦 Total Saldo User: <b>{}</b>\n\
-                 🔌 Saldo CEIR: <b>{}</b>",
+                 🔌 Saldo CEIRID: <b>{}</b>{}",
                 format_price(total_rev),
                 format_price(total_seller),
                 format_price(net_rev),
@@ -802,6 +979,7 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
                 format_rupiah_i64(topup_today),
                 format_rupiah_i64(total_user_bal),
                 ceir_bal_text,
+                ceirgo_line,
             );
             let _ = state.telegram.send_message_to(chat_id, &reply, None).await;
         }

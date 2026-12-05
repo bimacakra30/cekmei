@@ -27,6 +27,7 @@ interface ServiceRow {
   service_name: string;
   group_name: string;
   category: string | null;
+  api_provider?: string;
   buy_price: number;
   sell_price: number;
   reseller_price: number | null;
@@ -65,6 +66,7 @@ export default function AdminLayananPage() {
   const [filterGroup, setFilterGroup] = useState("ALL");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncingCeirgo, setSyncingCeirgo] = useState(false);
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editSellPrice, setEditSellPrice] = useState("");
@@ -198,7 +200,7 @@ export default function AdminLayananPage() {
 
       if (res.ok) {
         setSyncResult(
-          `✓ Sinkron berhasil — ${data.summary.totalFromApi} layanan (${data.summary.inserted} baru, ${data.summary.updated} diperbarui)`
+          `✓ Sinkron CEIRID berhasil — ${data.summary.totalFromApi} layanan (${data.summary.inserted} baru, ${data.summary.updated} diperbarui)`
         );
         setLastSyncedInfo("Baru saja");
         fetchServices();
@@ -209,6 +211,29 @@ export default function AdminLayananPage() {
       setSyncResult("✗ Gagal terhubung ke server");
     } finally {
       setSyncing(false);
+    }
+  }
+
+  async function handleSyncCeirgo() {
+    setSyncingCeirgo(true);
+    setSyncResult(null);
+    try {
+      const res = await fetch("/api/admin/services/sync-ceirgo", { method: "POST" });
+      const data = await res.json();
+
+      if (res.ok) {
+        setSyncResult(
+          `✓ Sinkron CeirGO berhasil — ${data.summary.totalFromApi} layanan (${data.summary.inserted} baru [nonaktif], ${data.summary.updated} diperbarui)`
+        );
+        setLastSyncedInfo("Baru saja");
+        fetchServices();
+      } else {
+        setSyncResult(`✗ ${data.error ?? "Gagal sinkronisasi CeirGO"}`);
+      }
+    } catch {
+      setSyncResult("✗ Gagal terhubung ke server");
+    } finally {
+      setSyncingCeirgo(false);
     }
   }
 
@@ -595,7 +620,7 @@ export default function AdminLayananPage() {
           </select>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
             onClick={openAddDrawer}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-brand-purple hover:bg-brand-purple/90 rounded-lg transition-opacity"
@@ -605,7 +630,7 @@ export default function AdminLayananPage() {
           </button>
           <button
             onClick={handleSync}
-            disabled={syncing}
+            disabled={syncing || syncingCeirgo}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white gradient-brand rounded-lg hover:opacity-90 transition-opacity disabled:opacity-50"
           >
             {syncing ? (
@@ -613,7 +638,19 @@ export default function AdminLayananPage() {
             ) : (
               <CloudDownload size={15} />
             )}
-            {syncing ? "Menyinkronkan..." : "Sync Layanan"}
+            {syncing ? "Sync CEIRID..." : "Sync CEIRID"}
+          </button>
+          <button
+            onClick={handleSyncCeirgo}
+            disabled={syncing || syncingCeirgo}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors disabled:opacity-50"
+          >
+            {syncingCeirgo ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <CloudDownload size={15} />
+            )}
+            {syncingCeirgo ? "Sync CeirGO..." : "Sync CeirGO"}
           </button>
         </div>
       </div>
@@ -769,7 +806,22 @@ export default function AdminLayananPage() {
                       <td className="px-5 py-3.5">
                         <div>
                           <p className="text-sm font-medium text-foreground">{service.service_name}</p>
-                          <p className="text-[11px] text-muted-foreground font-mono">{service.service_id}</p>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <p className="text-[11px] text-muted-foreground font-mono">{service.service_id}</p>
+                            {service.api_provider && (
+                              <span
+                                className={`inline-flex px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wide ${
+                                  service.api_provider === "ceirgo"
+                                    ? "bg-teal-500/15 text-teal-700 dark:text-teal-300"
+                                    : service.api_provider === "ceir"
+                                    ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                                    : "bg-muted text-muted-foreground"
+                                }`}
+                              >
+                                {service.api_provider === "ceir" ? "CEIRID" : service.api_provider}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td className="px-5 py-3.5 text-center">

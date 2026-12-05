@@ -1,13 +1,21 @@
 import { cn } from "@/lib/utils";
 
 export type CeirResultsData = {
+  provider?: string;
   ceir_order_id?: string;
+  ceirgo_order_id?: number;
+  reference_id?: string | null;
   service_id?: number;
+  service_code?: string;
+  status?: string;
   result?: unknown;
   processed?: number;
+  processed_success?: number;
+  processed_error?: number;
   total_potong?: number;
   transaction_id?: string;
   error?: string;
+  error_message?: string | null;
   errorCode?: string;
 };
 
@@ -25,7 +33,8 @@ export type Pagination = {
 };
 
 export function isCeirResults(results: unknown): results is CeirResultsData {
-  return typeof results === "object" && results !== null && "service_id" in results;
+  if (typeof results !== "object" || results === null) return false;
+  return "service_id" in results || ("provider" in results && (results as { provider?: unknown }).provider === "ceirgo");
 }
 
 export function getServiceLabel(serviceId?: number): string {

@@ -63,7 +63,76 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
     }
 
     const res = ceir.result;
-    if (sid === 30 && res && typeof res === "object" && !Array.isArray(res)) {
+    if (ceir.provider === "ceirgo" && res !== undefined && res !== null) {
+      const unwrapped =
+        typeof res === "object" && !Array.isArray(res)
+          ? ((res as Record<string, unknown>).items ??
+            (res as Record<string, unknown>).results ??
+            (res as Record<string, unknown>).data ??
+            res)
+          : res;
+
+      if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+        const entries = Object.entries(unwrapped as Record<string, unknown>);
+        const isStatusMap =
+          entries.length > 0 &&
+          entries.every(([, v]) => Array.isArray(v) && v.every((x) => typeof x === "string"));
+        if (isStatusMap) {
+          for (const [status, imeis] of entries as [string, string[]][]) {
+            for (const imei of imeis) {
+              rows.push({
+                imei,
+                badgeText: status.toUpperCase(),
+                tone: toneForStatus(status),
+                sublines: [],
+              });
+            }
+          }
+        }
+      } else if (Array.isArray(unwrapped)) {
+        for (const raw of unwrapped) {
+          if (!raw || typeof raw !== "object") continue;
+          const item = raw as Record<string, unknown>;
+          if (Array.isArray(item.history)) {
+            const cleanVal = (v?: unknown) => {
+              const s = v == null ? "" : String(v).trim();
+              return !s || s === "----" ? "—" : s;
+            };
+            const hist = item.history as Record<string, unknown>[];
+            const MAX_HISTORY_ROWS = 10;
+            rows.push({
+              imei: String(item.imei ?? "-"),
+              badgeText: hist.length > 0 ? `${hist.length} RIWAYAT` : "BERSIH",
+              tone: hist.length > 0 ? "slate" : "emerald",
+              sublines: [],
+              historyTable: {
+                rows: hist.slice(0, MAX_HISTORY_ROWS).map((h, idx) => ({
+                  no: Number(h.no ?? idx + 1),
+                  date: cleanVal(h.date),
+                  imsi: cleanVal(h.imsi),
+                  action: cleanVal(h.action),
+                  note: cleanVal(h.note),
+                })),
+                overflowCount: Math.max(0, hist.length - MAX_HISTORY_ROWS),
+              },
+            });
+          } else {
+            const status = String(item.status ?? order.status ?? "SELESAI");
+            const sub: string[] = [];
+            for (const [k, v] of Object.entries(item)) {
+              if (["imei", "status"].includes(k) || v == null || v === "") continue;
+              sub.push(`${k.replace(/_/g, " ")}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`);
+            }
+            rows.push({
+              imei: String(item.imei ?? "-"),
+              badgeText: status.toUpperCase(),
+              tone: toneForStatus(status),
+              sublines: sub.slice(0, 4),
+            });
+          }
+        }
+      }
+    } else if (sid === 30 && res && typeof res === "object" && !Array.isArray(res)) {
       const map = res as Record<string, string[]>;
       for (const [status, imeis] of Object.entries(map)) {
         if (!Array.isArray(imeis)) continue;

@@ -57,9 +57,12 @@ pub async fn connect_pool(database_url: &str) -> Result<PgPool, sqlx::Error> {
     }
 
     PgPoolOptions::new()
+        .min_connections(2)
         .max_connections(8)
         .acquire_timeout(Duration::from_secs(15))
         .idle_timeout(Duration::from_secs(300))
+        .max_lifetime(Duration::from_secs(1800))
+        .test_before_acquire(true)
         .connect_with(opts)
         .await
 }

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   Search, ChevronLeft, ChevronRight, Loader2,
-  Eye, Clock, AlertCircle, Copy, Check, CreditCard,
+  Eye, Clock, AlertCircle, Copy, Check, CreditCard, X,
 } from "lucide-react";
 import { formatRupiah, formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
@@ -73,9 +73,14 @@ function DetailModal({
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const handleEsc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     document.addEventListener("keydown", handleEsc);
-    return () => document.removeEventListener("keydown", handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", handleEsc);
+    };
   }, [onClose]);
 
   useEffect(() => {
@@ -105,23 +110,33 @@ function DetailModal({
   const noteTheme = getStatusNoteStyle(currentOrder.status);
   const NoteIcon = noteTheme.icon;
 
-  return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4" role="dialog" aria-modal="true" onClick={onClose}>
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="hidden sm:block absolute inset-0 bg-black/60 backdrop-blur-sm" />
       <div
-        className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85dvh] flex flex-col animate-fade-in overflow-hidden"
+        className="relative bg-card w-full h-[100dvh] sm:h-auto sm:max-w-2xl sm:max-h-[85dvh] rounded-none sm:rounded-2xl border-0 sm:border sm:border-border shadow-none sm:shadow-2xl flex flex-col animate-fade-in overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 sm:px-6 py-4 border-b border-border shrink-0">
+        <div className="px-4 sm:px-6 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 sm:py-4 border-b border-border shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="text-base font-semibold text-foreground">Detail Pesanan</h3>
+              <h3 className="text-base sm:text-lg font-bold text-foreground">Detail Pesanan</h3>
               <p className="text-xs text-muted-foreground mt-0.5 font-mono truncate">{currentOrder.orderId}</p>
             </div>
-            <span className={cn("inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold shrink-0", sc.pill)}>
-              <StatusIcon size={13} />
-              {sc.label}
-              {isPolling && <Loader2 size={11} className="animate-spin ml-1" />}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className={cn("inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-semibold shrink-0", sc.pill)}>
+                <StatusIcon size={13} />
+                {sc.label}
+                {isPolling && <Loader2 size={11} className="animate-spin ml-1" />}
+              </span>
+              <button
+                onClick={onClose}
+                aria-label="Tutup"
+                className="p-2 rounded-xl border border-border hover:bg-muted transition-colors text-muted-foreground cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -240,23 +255,24 @@ function DetailModal({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-border flex items-center justify-between">
+        <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 border-t border-border bg-card flex items-center justify-between gap-2">
           {currentOrder.status === "PENDING_PAYMENT" && currentOrder.paymentId && (
             <Link to={`/pembayaran/${currentOrder.paymentId}`}
-              className="text-xs font-semibold text-blue-500 hover:text-blue-600 transition-colors"
+              className="text-xs sm:text-sm font-semibold text-blue-500 hover:text-blue-600 transition-colors whitespace-nowrap"
             >
               Lanjutkan Pembayaran →
             </Link>
           )}
           <button
             onClick={onClose}
-            className="ml-auto text-xs font-medium text-muted-foreground hover:text-foreground px-4 py-2 rounded-lg hover:bg-muted transition-colors"
+            className="ml-auto min-h-[42px] text-xs sm:text-sm font-semibold text-foreground border border-border px-4 sm:px-5 py-2 rounded-xl hover:bg-muted transition-colors cursor-pointer"
           >
             Tutup
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

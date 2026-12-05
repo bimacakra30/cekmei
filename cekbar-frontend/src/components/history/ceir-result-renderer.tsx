@@ -1,4 +1,6 @@
+import { Globe } from "lucide-react";
 import { formatRupiah } from "@/lib/utils";
+import { isStatusMapData, unwrapCeirgoResult } from "@/lib/ceir-helpers";
 
 type CeirResults = {
   provider?: string;
@@ -70,21 +72,55 @@ function StatusResult({ result }: { result: unknown }) {
   const data = result as Record<string, string[]>;
   const categories = Object.entries(data);
 
-  const statusStyle: Record<string, { label: string; color: string; bg: string }> = {
-    REGISTERED:   { label: "REGISTERED",   color: "text-emerald-600 dark:text-emerald-400", bg: "bg-emerald-500/10" },
-    UNREGISTERED: { label: "UNREGISTERED", color: "text-red-500",                           bg: "bg-red-500/10" },
-    UNKNOWN:      { label: "UNKNOWN",      color: "text-amber-600 dark:text-amber-400",     bg: "bg-amber-500/10" },
+  const statusStyle: Record<
+    string,
+    { label: string; color: string; bg: string; isRoamer?: boolean }
+  > = {
+    REGISTERED: {
+      label: "REGISTERED",
+      color: "text-emerald-700 dark:text-emerald-400",
+      bg: "bg-emerald-500/10 border border-emerald-500/20",
+    },
+    ROAMER: {
+      label: "ROAMER · Mode Turis",
+      color: "text-amber-700 dark:text-amber-400",
+      bg: "bg-amber-500/10 border border-amber-500/25",
+      isRoamer: true,
+    },
+    UNREGISTERED: {
+      label: "UNREGISTERED",
+      color: "text-red-600 dark:text-red-400",
+      bg: "bg-red-500/10 border border-red-500/20",
+    },
+    UNKNOWN: {
+      label: "UNKNOWN",
+      color: "text-red-600 dark:text-red-400",
+      bg: "bg-red-500/10 border border-red-500/20",
+    },
   };
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {categories.map(([status, imeis]) =>
         imeis.map((imei, i) => {
-          const style = statusStyle[status] ?? { label: status, color: "text-muted-foreground", bg: "bg-muted" };
+          const key = status.trim().toUpperCase();
+          const style = statusStyle[key] ?? {
+            label: key,
+            color: "text-muted-foreground",
+            bg: "bg-muted border border-border",
+          };
           return (
-            <div key={`${status}-${i}`} className="flex items-center gap-3 bg-card border border-border rounded-lg px-3 py-2.5">
-              <span className="text-[11px] font-mono text-muted-foreground shrink-0">{imei}</span>
-              <span className={`ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full ${style.color} ${style.bg}`}>
+            <div
+              key={`${status}-${i}`}
+              className="flex items-center justify-between gap-3 bg-card border border-border rounded-xl px-3.5 py-3"
+            >
+              <span className="text-xs sm:text-sm font-mono font-medium text-foreground truncate">
+                {imei}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-full ${style.color} ${style.bg}`}
+              >
+                {style.isRoamer && <Globe size={12} className="shrink-0" />}
                 {style.label}
               </span>
             </div>
@@ -113,103 +149,103 @@ function HistoryResult({ result }: { result: unknown }) {
   const data = result as HistoryItem[];
 
   const formatVal = (v?: string | null) => (!v || v === "----" ? "—" : v);
-  const actionStyle = (action?: string) => {
-    if (action === "add_roamer") {
-      return "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/20";
+  const splitDate = (raw?: string | null): { date: string; time?: string } => {
+    if (!raw) return { date: "—" };
+    const trimmed = raw.trim();
+    const parts = trimmed.split(/\s+/);
+    if (parts.length >= 2) {
+      return { date: parts[0], time: parts.slice(1).join(" ") };
     }
-    if (action === "remove_roamer") {
-      return "text-red-700 dark:text-red-400 bg-red-500/10 border-red-500/20";
-    }
-    return "text-muted-foreground bg-muted/60 border-border";
+    return { date: trimmed };
   };
+
+  const showImeiHeader = data.length > 1;
 
   return (
     <div className="space-y-3">
       {data.map((item, idx) => (
         <div key={idx} className="bg-card border border-border rounded-xl overflow-hidden">
-          <div className="px-3.5 py-2.5 bg-muted/30 border-b border-border flex items-center justify-between gap-2">
-            <span className="text-xs font-mono font-semibold text-foreground truncate">IMEI: {item.imei}</span>
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-background border border-border text-muted-foreground shrink-0">
-              {item.history?.length ?? 0} riwayat
-            </span>
-          </div>
+          {showImeiHeader && (
+            <div className="px-3.5 py-2.5 bg-muted/30 border-b border-border flex items-center justify-between gap-2">
+              <span className="text-xs font-mono font-semibold text-foreground truncate">
+                IMEI: {item.imei}
+              </span>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-background border border-border text-muted-foreground shrink-0">
+                {item.history?.length ?? 0} riwayat
+              </span>
+            </div>
+          )}
 
           {item.history && item.history.length > 0 ? (
-            <>
-              {/* Mobile single-view cards (no horizontal scroll) */}
-              <div className="sm:hidden divide-y divide-border">
-                {item.history.map((h, hi) => (
-                  <div key={hi} className="p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-md bg-muted text-[10px] font-bold text-muted-foreground shrink-0">
-                          #{h.no}
-                        </span>
-                        <span className="text-[11px] font-mono font-medium text-foreground truncate">
-                          {h.date}
-                        </span>
-                      </div>
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 ${actionStyle(h.action)}`}
-                      >
-                        {formatVal(h.action)}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-muted/25 rounded-lg px-2.5 py-2">
-                      <div className="min-w-0">
-                        <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">IMEI</span>
-                        <span className="font-mono text-foreground break-all">{formatVal(h.imei)}</span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">IMSI</span>
-                        <span className="font-mono text-foreground break-all">{formatVal(h.imsi)}</span>
-                      </div>
-                      <div className="col-span-2 pt-1 border-t border-border/60">
-                        <span className="block text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Note</span>
-                        <span className="text-foreground break-words">{formatVal(h.note)}</span>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Desktop table */}
-              <div className="hidden sm:block overflow-x-auto">
-                <table className="w-full text-[11px]">
-                  <thead>
-                    <tr className="border-b border-border bg-muted/20">
-                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">No</th>
-                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">Tanggal</th>
-                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">IMEI</th>
-                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">IMSI</th>
-                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">Action</th>
-                      <th className="text-left px-3 py-2 text-muted-foreground font-semibold">Note</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {item.history.map((h, hi) => (
-                      <tr key={hi} className="border-b border-border/50 last:border-0">
-                        <td className="px-3 py-2 text-muted-foreground">{h.no}</td>
-                        <td className="px-3 py-2 text-foreground font-mono whitespace-nowrap">{h.date}</td>
-                        <td className="px-3 py-2 text-muted-foreground font-mono">{formatVal(h.imei)}</td>
-                        <td className="px-3 py-2 text-muted-foreground font-mono">{formatVal(h.imsi)}</td>
-                        <td className="px-3 py-2">
-                          <span className={`font-medium ${
-                            h.action === "add_roamer" ? "text-emerald-600 dark:text-emerald-400"
-                            : h.action === "remove_roamer" ? "text-red-500"
-                            : "text-muted-foreground"
-                          }`}>
-                            {formatVal(h.action)}
+            <table className="w-full table-fixed sm:table-auto border-collapse">
+              <thead>
+                <tr className="border-b border-border bg-muted/25">
+                  <th className="w-[8%] sm:w-auto text-left px-1.5 sm:px-3 py-2 text-[9px] sm:text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                    No
+                  </th>
+                  <th className="w-[23%] sm:w-auto text-left px-1.5 sm:px-3 py-2 text-[9px] sm:text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                    Date
+                  </th>
+                  <th className="w-[24%] sm:w-auto text-left px-1.5 sm:px-3 py-2 text-[9px] sm:text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                    IMEI
+                  </th>
+                  <th className="w-[11%] sm:w-auto text-left px-1.5 sm:px-3 py-2 text-[9px] sm:text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                    IMSI
+                  </th>
+                  <th className="w-[17%] sm:w-auto text-left px-1.5 sm:px-3 py-2 text-[9px] sm:text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                    Action
+                  </th>
+                  <th className="w-[17%] sm:w-auto text-left px-1.5 sm:px-3 py-2 text-[9px] sm:text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                    Note
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {item.history.map((h, hi) => {
+                  const dt = splitDate(h.date);
+                  return (
+                    <tr
+                      key={hi}
+                      className="border-b border-border/60 last:border-0 align-top text-[10px] sm:text-xs leading-snug"
+                    >
+                      <td className="px-1.5 sm:px-3 py-2.5 text-muted-foreground tabular-nums">
+                        {h.no}
+                      </td>
+                      <td className="px-1.5 sm:px-3 py-2.5 text-foreground font-mono">
+                        <span className="block sm:inline">{dt.date}</span>
+                        {dt.time && (
+                          <span className="block sm:inline sm:ml-1 text-muted-foreground sm:text-foreground">
+                            {dt.time}
                           </span>
-                        </td>
-                        <td className="px-3 py-2 text-muted-foreground">{formatVal(h.note)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
+                        )}
+                      </td>
+                      <td className="px-1.5 sm:px-3 py-2.5 text-foreground font-mono break-all sm:break-normal">
+                        {formatVal(h.imei)}
+                      </td>
+                      <td className="px-1.5 sm:px-3 py-2.5 text-muted-foreground font-mono break-all sm:break-normal">
+                        {formatVal(h.imsi)}
+                      </td>
+                      <td className="px-1.5 sm:px-3 py-2.5 break-all sm:break-normal">
+                        <span
+                          className={`font-semibold ${
+                            h.action === "add_roamer"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : h.action === "remove_roamer"
+                                ? "text-red-500"
+                                : "text-muted-foreground font-normal"
+                          }`}
+                        >
+                          {formatVal(h.action)}
+                        </span>
+                      </td>
+                      <td className="px-1.5 sm:px-3 py-2.5 text-muted-foreground break-words">
+                        {formatVal(h.note)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           ) : (
             <p className="px-3.5 py-3 text-xs text-muted-foreground">Tidak ada riwayat tercatat</p>
           )}
@@ -324,26 +360,11 @@ function BeaCukaiResult({
 }
 
 function CeirgoResult({ result, referenceId }: { result: unknown; referenceId?: string | null }) {
-  // Unwrap common CeirGO envelope shapes: { items: [...] } | { results: [...] } | { data: ... } | direct
-  const unwrapped = (() => {
-    if (result && typeof result === "object" && !Array.isArray(result)) {
-      const obj = result as Record<string, unknown>;
-      if (Array.isArray(obj.items)) return obj.items;
-      if (Array.isArray(obj.results)) return obj.results;
-      if (obj.data !== undefined && obj.data !== null) return obj.data;
-    }
-    return result;
-  })();
+  const unwrapped = unwrapCeirgoResult(result);
 
-  // 1. Status map: { REGISTERED: ["..."], UNKNOWN: ["..."] }
-  if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
-    const entries = Object.entries(unwrapped as Record<string, unknown>);
-    const isStatusMap =
-      entries.length > 0 &&
-      entries.every(([, v]) => Array.isArray(v) && v.every((x) => typeof x === "string"));
-    if (isStatusMap) {
-      return <StatusResult result={unwrapped} />;
-    }
+  // 1. Status map: { REGISTERED: ["..."], ROAMER: ["..."], UNKNOWN: ["..."] }
+  if (isStatusMapData(unwrapped)) {
+    return <StatusResult result={unwrapped} />;
   }
 
   // 2. History array: [{ imei, history: [...] }]
@@ -360,17 +381,20 @@ function CeirgoResult({ result, referenceId }: { result: unknown; referenceId?: 
   // 3. Array of IMEI result objects: [{ imei, status, ... }]
   if (Array.isArray(unwrapped) && unwrapped.length > 0 && unwrapped.every((x) => x && typeof x === "object")) {
     const badgeColor = (st: string) => {
-      const u = st.toUpperCase();
-      if (u === "REGISTERED" || u === "ROAMER" || u === "SUCCESS" || u.includes("AKTIF") || u.includes("TERDAFTAR")) {
-        return "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10";
+      const u = st.trim().toUpperCase();
+      if (u === "ROAMER") {
+        return "text-amber-700 dark:text-amber-400 bg-amber-500/10 border border-amber-500/25";
+      }
+      if (u === "REGISTERED" || u === "SUCCESS" || u.includes("AKTIF") || u.includes("TERDAFTAR")) {
+        return "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20";
       }
       if (u === "UNREGISTERED" || u === "NOT_ROAMER" || u === "ERROR" || u === "FAILED" || u.includes("BLOCK") || u.includes("GAGAL")) {
-        return "text-red-600 dark:text-red-400 bg-red-500/10";
+        return "text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/20";
       }
       if (u === "UNKNOWN" || u === "EXPIRED") {
-        return "text-amber-600 dark:text-amber-400 bg-amber-500/10";
+        return "text-amber-700 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20";
       }
-      return "text-muted-foreground bg-muted";
+      return "text-muted-foreground bg-muted border border-border";
     };
 
     return (
@@ -378,16 +402,20 @@ function CeirgoResult({ result, referenceId }: { result: unknown; referenceId?: 
         {(unwrapped as Record<string, unknown>[]).map((item, idx) => {
           const imei = String(item.imei ?? item.device ?? `#${idx + 1}`);
           const status = item.status != null ? String(item.status) : null;
+          const isRoamerStatus = status?.trim().toUpperCase() === "ROAMER";
           const extras = Object.entries(item).filter(
             ([k, v]) => !["imei", "status"].includes(k) && v !== null && v !== undefined && v !== ""
           );
           return (
-            <div key={idx} className="bg-card border border-border rounded-lg px-3 py-2.5 space-y-1.5">
+            <div key={idx} className="bg-card border border-border rounded-xl px-3.5 py-3 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono font-semibold text-foreground">{imei}</span>
+                <span className="text-xs sm:text-sm font-mono font-medium text-foreground">{imei}</span>
                 {status && (
-                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${badgeColor(status)}`}>
-                    {status.toUpperCase()}
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${badgeColor(status)}`}
+                  >
+                    {isRoamerStatus && <Globe size={12} className="shrink-0" />}
+                    {isRoamerStatus ? "ROAMER · Mode Turis" : status.toUpperCase()}
                   </span>
                 )}
               </div>

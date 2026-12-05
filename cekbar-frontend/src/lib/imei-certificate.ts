@@ -1,5 +1,12 @@
 import { formatDate } from "@/lib/utils";
-import { getServiceLabel, isCeirResults, type CeirResultsData, type OrderResult } from "@/lib/ceir-helpers";
+import {
+  getCeirSectionLabel,
+  isCeirResults,
+  isStatusMapData,
+  unwrapCeirgoResult,
+  type CeirResultsData,
+  type OrderResult,
+} from "@/lib/ceir-helpers";
 import { saveImageBlob } from "@/lib/save-image";
 
 export type CertificateOrderInput = {
@@ -38,8 +45,11 @@ const TONE_PALETTE: Record<ParsedRow["tone"], { bg: string; text: string; border
 };
 
 function toneForStatus(status: string): ParsedRow["tone"] {
-  const s = status.toUpperCase();
-  if (s === "REGISTERED" || s === "ROAMER" || s.includes("AKTIF") || s.includes("BERHASIL") || s === "SUCCESS") {
+  const s = status.trim().toUpperCase();
+  if (s === "ROAMER" || s.includes("MODE TURIS")) {
+    return "amber";
+  }
+  if (s === "REGISTERED" || s.includes("AKTIF") || s.includes("BERHASIL") || s === "SUCCESS") {
     return "emerald";
   }
   if (s === "UNREGISTERED" || s === "NOT_ROAMER" || s === "ERROR" || s.includes("GAGAL") || s.includes("BLOCKED") || s.includes("INVALID")) {
@@ -51,6 +61,12 @@ function toneForStatus(status: string): ParsedRow["tone"] {
   return "slate";
 }
 
+function formatStatusBadge(status: string): string {
+  const s = status.trim().toUpperCase();
+  if (s === "ROAMER") return "ROAMER · MODE TURIS";
+  return s;
+}
+
 function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: string; rows: ParsedRow[] } {
   const rows: ParsedRow[] = [];
   let serviceTitle = order.serviceName;
@@ -58,35 +74,21 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
   if (order.results && isCeirResults(order.results)) {
     const ceir = order.results as CeirResultsData;
     const sid = ceir.service_id;
-    if (sid) {
-      serviceTitle = getServiceLabel(sid);
-    }
+    serviceTitle = getCeirSectionLabel(ceir, order.serviceName);
 
     const res = ceir.result;
     if (ceir.provider === "ceirgo" && res !== undefined && res !== null) {
-      const unwrapped =
-        typeof res === "object" && !Array.isArray(res)
-          ? ((res as Record<string, unknown>).items ??
-            (res as Record<string, unknown>).results ??
-            (res as Record<string, unknown>).data ??
-            res)
-          : res;
+      const unwrapped = unwrapCeirgoResult(res);
 
-      if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
-        const entries = Object.entries(unwrapped as Record<string, unknown>);
-        const isStatusMap =
-          entries.length > 0 &&
-          entries.every(([, v]) => Array.isArray(v) && v.every((x) => typeof x === "string"));
-        if (isStatusMap) {
-          for (const [status, imeis] of entries as [string, string[]][]) {
-            for (const imei of imeis) {
-              rows.push({
-                imei,
-                badgeText: status.toUpperCase(),
-                tone: toneForStatus(status),
-                sublines: [],
-              });
-            }
+      if (isStatusMapData(unwrapped)) {
+        for (const [status, imeis] of Object.entries(unwrapped)) {
+          for (const imei of imeis) {
+            rows.push({
+              imei,
+              badgeText: formatStatusBadge(status),
+              tone: toneForStatus(status),
+              sublines: [],
+            });
           }
         }
       } else if (Array.isArray(unwrapped)) {
@@ -125,7 +127,7 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
             }
             rows.push({
               imei: String(item.imei ?? "-"),
-              badgeText: status.toUpperCase(),
+              badgeText: formatStatusBadge(status),
               tone: toneForStatus(status),
               sublines: sub.slice(0, 4),
             });
@@ -139,7 +141,7 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
         for (const imei of imeis) {
           rows.push({
             imei,
-            badgeText: status.toUpperCase(),
+            badgeText: formatStatusBadge(status),
             tone: toneForStatus(status),
             sublines: [],
           });
@@ -291,7 +293,7 @@ function getStatusNote(rows: ParsedRow[]): string {
   if (uniqueBadges.length === 1) {
     const badge = uniqueBadges[0];
     if (badge === "REGISTERED") {
-      return "IMEI terdaftar resmi di database CEIR dan siap digunakan pada jaringan operator seluler Indonesia.";
+      return "IMEI terdaftar resmi di database CEIR. Perangkat aman digunakan secara legal pada jaringan operator seluler Indonesia.";
     }
     if (badge === "UNKNOWN") {
       return "IMEI belum tercatat dalam database CEIR Indonesia pada saat pengecekan dilakukan.";
@@ -299,8 +301,11 @@ function getStatusNote(rows: ParsedRow[]): string {
     if (badge === "UNREGISTERED") {
       return "IMEI berstatus tidak terdaftar (Unregistered) pada sistem CEIR Indonesia.";
     }
-    if (badge === "ROAMER AKTIF" || badge === "ROAMER") {
-      return "IMEI memiliki status Roamer aktif. Perhatikan tanggal masa berlaku yang tertera pada detail di atas.";
+    if (badge === "ROAMER" || badge === "ROAMER · MODE TURIS") {
+      return "Perangkat dalam mode turis (Roamer) dengan sinyal terbatas. Cek riwayat di Cek History CEIR untuk melihat detail durasi.";
+    }
+    if (badge === "ROAMER AKTIF") {
+      return "IMEI memiliki status Roamer aktif (mode turis). Perhatikan tanggal masa berlaku yang tertera pada detail di atas.";
     }
     if (badge === "EXPIRED") {
       return "Masa berlaku status Roamer untuk IMEI ini telah berakhir pada saat pengecekan dilakukan.";

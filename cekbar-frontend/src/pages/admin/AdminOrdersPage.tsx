@@ -5,7 +5,7 @@ import { formatRupiah, formatDate } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import { statusConfig } from "@/lib/status-config";
 import { CeirResultRenderer } from "@/components/history/ceir-result-renderer";
-import { CeirResultsData, isCeirResults, getServiceLabel, StatusCatatan } from "@/lib/ceir-helpers";
+import { CeirResultsData, isCeirResults, getCeirSectionLabel, extractStatusMap, StatusCatatan } from "@/lib/ceir-helpers";
 import { WarrantyCell, OrderWarrantySection } from "@/components/admin/warranty-panel";
 
 type AdminOrder = {
@@ -333,34 +333,33 @@ function AdminDetailModal({
   }, [onClose]);
 
   const isRoamer = order.roamerMonths !== null;
-  const hasCeirResults = order.results && isCeirResults(order.results);
-  const serviceId = hasCeirResults ? (order.results as CeirResultsData).service_id : undefined;
-  const ceirResult: Record<string, unknown> | unknown[] | undefined = hasCeirResults
-    ? (order.results as CeirResultsData).result as Record<string, unknown> | unknown[] | undefined
-    : undefined;
+  const hasCeirResults = Boolean(order.results && isCeirResults(order.results));
+  const ceirData = hasCeirResults ? (order.results as CeirResultsData) : null;
+  const serviceId = ceirData?.service_id;
+  const statusMap = !isRoamer ? extractStatusMap(ceirData) : null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
+    <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="hidden sm:block absolute inset-0 bg-black/50 backdrop-blur-sm" />
       <div
-        className="relative bg-card rounded-2xl border border-border shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col animate-fade-in"
+        className="relative bg-card w-full h-[100dvh] sm:h-auto sm:max-w-2xl sm:max-h-[85dvh] rounded-none sm:rounded-2xl border-0 sm:border sm:border-border shadow-none sm:shadow-2xl flex flex-col overflow-hidden animate-fade-in"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="shrink-0 border-b border-border px-6 py-4 flex items-start justify-between">
-          <div>
+        <div className="shrink-0 border-b border-border px-4 sm:px-6 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 sm:py-4 flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <h3 className="text-lg font-bold text-foreground">Detail Order</h3>
-            <p className="text-xs font-mono text-muted-foreground mt-0.5">{order.orderId}</p>
+            <p className="text-xs font-mono text-muted-foreground mt-0.5 truncate">{order.orderId}</p>
           </div>
           <button
             onClick={onClose}
             aria-label="Tutup"
-            className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground"
+            className="p-2 rounded-xl border border-border hover:bg-muted transition-colors text-muted-foreground shrink-0 cursor-pointer"
           >
             ✕
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain min-h-0 px-4 sm:px-6 py-4 sm:py-5 space-y-5">
 
           <div className="space-y-2.5">
             <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Informasi Pemesan</p>
@@ -434,7 +433,7 @@ function AdminDetailModal({
               {isRoamer
                 ? "Detail Layanan Server"
                 : hasCeirResults
-                  ? `Hasil Pengecekan ${getServiceLabel(serviceId)}`
+                  ? `Hasil Pengecekan ${getCeirSectionLabel(ceirData, order.serviceName)}`
                   : "Hasil Pesanan"
               }
             </p>
@@ -475,8 +474,8 @@ function AdminDetailModal({
             <CeirResultRenderer results={order.results as CeirResultsData} />
           ) : null}
 
-          {serviceId === 30 && ceirResult && (
-            <StatusCatatan result={ceirResult as Record<string, string[]>} />
+          {statusMap && (
+            <StatusCatatan result={statusMap} />
           )}
 
           {serviceId === 31 && hasCeirResults && (order.results as CeirResultsData).transaction_id ? (
@@ -514,10 +513,10 @@ function AdminDetailModal({
           )}
         </div>
 
-        <div className="shrink-0 border-t border-border px-6 py-4 flex items-center justify-end gap-3">
+        <div className="shrink-0 border-t border-border bg-card px-4 sm:px-6 py-3 sm:py-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 flex items-center justify-end gap-3">
           <button
             onClick={onClose}
-            className="px-5 py-2.5 rounded-xl border border-border text-sm font-semibold text-foreground hover:bg-muted transition-colors"
+            className="min-h-[42px] px-5 py-2.5 rounded-xl border border-border text-sm font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
           >
             Tutup
           </button>

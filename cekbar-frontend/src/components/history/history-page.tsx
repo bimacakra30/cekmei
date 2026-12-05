@@ -4,7 +4,7 @@ import { Search, ChevronLeft, ChevronRight, Loader2, ExternalLink, X, Eye, Downl
 import { formatRupiah, formatDate } from "@/lib/utils";
 import { statusConfig, getStatusNoteStyle } from "@/lib/status-config";
 import { CeirResultRenderer } from "./ceir-result-renderer";
-import { CeirResultsData, OrderResult, isCeirResults, getServiceLabel, StatusCatatan } from "@/lib/ceir-helpers";
+import { CeirResultsData, OrderResult, isCeirResults, getCeirSectionLabel, extractStatusMap, StatusCatatan } from "@/lib/ceir-helpers";
 import { downloadImeiCertificatePng, shareImeiCertificatePng } from "@/lib/imei-certificate";
 import { useOrderHistory } from "@/hooks/use-order-history";
 import { Link } from "react-router-dom";
@@ -128,41 +128,40 @@ function DetailModal({
     };
   }, [onClose]);
 
-  const hasCeirResults = currentOrder.results && isCeirResults(currentOrder.results);
-  const serviceId = hasCeirResults ? (currentOrder.results as CeirResultsData).service_id : undefined;
-  const ceirResult: Record<string, unknown> | unknown[] | undefined = hasCeirResults
-    ? (currentOrder.results as CeirResultsData).result as Record<string, unknown> | unknown[] | undefined
-    : undefined;
+  const hasCeirResults = Boolean(currentOrder.results && isCeirResults(currentOrder.results));
+  const ceirData = hasCeirResults ? (currentOrder.results as CeirResultsData) : null;
+  const serviceId = ceirData?.service_id;
+  const statusMap = !isRoamer ? extractStatusMap(ceirData) : null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
+    <div className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="hidden sm:block absolute inset-0 bg-black/50 backdrop-blur-sm" />
       <div
-        className="relative bg-card rounded-2xl border border-border shadow-2xl w-full max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden animate-fade-in"
+        className="relative bg-card w-full h-[100dvh] sm:h-auto sm:max-w-2xl sm:max-h-[85dvh] rounded-none sm:rounded-2xl border-0 sm:border sm:border-border shadow-none sm:shadow-2xl flex flex-col overflow-hidden animate-fade-in"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="shrink-0 border-b border-border px-4 sm:px-6 py-3.5 sm:py-4 flex items-start justify-between">
-          <div>
+        <div className="shrink-0 border-b border-border px-4 sm:px-6 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 sm:py-4 flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <h3 className="text-lg font-bold text-foreground">Detail Order</h3>
-            <p className="text-xs font-mono text-muted-foreground mt-0.5">{currentOrder.orderId}</p>
+            <p className="text-xs font-mono text-muted-foreground mt-0.5 truncate">{currentOrder.orderId}</p>
           </div>
           <button
             onClick={onClose}
             aria-label="Tutup"
-            className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground"
+            className="p-2 rounded-xl border border-border hover:bg-muted transition-colors text-muted-foreground shrink-0 cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto overscroll-contain min-h-0 px-4 sm:px-6 py-4 sm:py-5 space-y-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain min-h-0 px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
 
           <div className="border-b border-border pb-3">
             <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
               {isRoamer
                 ? "Detail Layanan Server"
                 : hasCeirResults
-                  ? `Hasil Pengecekan ${getServiceLabel(serviceId)}`
+                  ? `Hasil Pengecekan ${getCeirSectionLabel(ceirData, currentOrder.serviceName)}`
                   : "Detail Pesanan"
               }
             </p>
@@ -209,8 +208,8 @@ function DetailModal({
             <CeirResultRenderer results={currentOrder.results as CeirResultsData} />
           )}
 
-          {serviceId === 30 && ceirResult && (
-            <StatusCatatan result={ceirResult as Record<string, string[]>} />
+          {statusMap && (
+            <StatusCatatan result={statusMap} />
           )}
 
           {serviceId === 31 && hasCeirResults && (currentOrder.results as CeirResultsData).transaction_id && (
@@ -263,44 +262,45 @@ function DetailModal({
           })()}
         </div>
 
-        <div className="shrink-0 border-t border-border px-4 sm:px-6 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-2.5">
-          {canExportProof ? (
-            <div className="flex items-center gap-2">
+        <div className="shrink-0 border-t border-border bg-card px-3.5 sm:px-6 py-3 sm:py-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 flex items-center gap-2">
+          {canExportProof && (
+            <>
               <button
                 type="button"
                 onClick={handleDownloadProof}
                 disabled={exporting !== null}
-                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2.5 rounded-xl gradient-brand text-white text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 sm:px-4 py-2.5 rounded-xl gradient-brand text-white text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 {exporting === "download" ? (
-                  <Loader2 size={14} className="animate-spin" />
+                  <Loader2 size={14} className="animate-spin shrink-0" />
                 ) : (
-                  <Download size={14} />
+                  <Download size={14} className="shrink-0" />
                 )}
-                Unduh Bukti (PNG)
+                <span className="sm:hidden">Unduh PNG</span>
+                <span className="hidden sm:inline">Unduh Bukti (PNG)</span>
               </button>
               {canNativeShare && (
                 <button
                   type="button"
                   onClick={handleShareProof}
                   disabled={exporting !== null}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-border text-xs sm:text-sm font-semibold text-foreground hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 sm:px-3.5 py-2.5 rounded-xl border border-border text-xs sm:text-sm font-semibold text-foreground hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   {exporting === "share" ? (
-                    <Loader2 size={14} className="animate-spin" />
+                    <Loader2 size={14} className="animate-spin shrink-0" />
                   ) : (
-                    <Share2 size={14} />
+                    <Share2 size={14} className="shrink-0" />
                   )}
                   Bagikan
                 </button>
               )}
-            </div>
-          ) : (
-            <div />
+            </>
           )}
           <button
             onClick={onClose}
-            className="px-4 sm:px-5 py-2.5 rounded-xl border border-border text-xs sm:text-sm font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer"
+            className={`shrink-0 inline-flex items-center justify-center min-h-[42px] px-3.5 sm:px-5 py-2.5 rounded-xl border border-border text-xs sm:text-sm font-semibold text-foreground hover:bg-muted transition-colors cursor-pointer whitespace-nowrap ${
+              canExportProof ? "sm:ml-auto" : "ml-auto"
+            }`}
           >
             Tutup
           </button>

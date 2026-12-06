@@ -3,7 +3,20 @@ use std::time::Duration;
 use crate::AppState;
 
 pub fn spawn_cron_tasks(state: Arc<AppState>) {
-    // Expire payments: every 2 minutes
+    // Sync active QRIS payments & topups server-side every 15 seconds (0 HTTP calls when none pending)
+    let s = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            if let Err(e) = sync_pending_qris(&s).await {
+                tracing::error!("Cron sync_pending_qris error: {}", e);
+            }
+        }
+    });
+
+    // Expire payments: every 2 minutes (only rows past grace period)
     let s = state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -29,13 +42,159 @@ pub fn spawn_cron_tasks(state: Arc<AppState>) {
         }
     });
 
-    tracing::info!("Cron tasks spawned: expire_payments (2min), process_pending (5min)");
+    tracing::info!("Cron tasks spawned: sync_pending_qris (15s), expire_payments (2min), process_pending (5min)");
+}
+
+/// Server-side fallback poller for active QRIS topups & payments.
+/// Ensures payments succeed even if the user closes their browser immediately
+/// after paying AND even if the GoPay webhook callback fails to arrive.
+async fn sync_pending_qris(state: &Arc<AppState>) -> Result<(), sqlx::Error> {
+    let now = chrono::Utc::now();
+
+    // 1. Pending QRIS topups
+    let pending_topups: Vec<(String, String, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT topup_id, qris_id, expires_at FROM topups \
+         WHERE status = 'MENUNGGU' AND qris_id IS NOT NULL AND qris_id != '' \
+         ORDER BY created_at ASC LIMIT 25",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    for (topup_id, qris_id, expires_at) in pending_topups {
+        match state.gopay.check_qr_status(&qris_id).await {
+            Ok(qr_result) => {
+                let qr_status = qr_result.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
+
+                if paid && qr_status == "PAID" {
+                    let (txn_id, issuer) =
+                        crate::services::gopay_client::extract_qr_status_meta(&qr_result);
+                    match crate::services::wallet_service::confirm_topup_payment(
+                        state,
+                        &topup_id,
+                        chrono::Utc::now(),
+                        txn_id.as_deref(),
+                        issuer.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(true) => tracing::info!(
+                            "Cron sync_pending_qris: topup {} confirmed LUNAS via server poll",
+                            topup_id
+                        ),
+                        Ok(false) => {}
+                        Err(e) => tracing::error!(
+                            "Cron sync_pending_qris: failed to credit topup {}: {}",
+                            topup_id, e
+                        ),
+                    }
+                } else if qr_status == "EXPIRED"
+                    || expires_at
+                        .map(|exp| now > exp + chrono::Duration::seconds(30))
+                        .unwrap_or(false)
+                {
+                    let _ = sqlx::query(
+                        "UPDATE topups SET status = 'KADALUARSA' WHERE topup_id = $1 AND status = 'MENUNGGU'",
+                    )
+                    .bind(&topup_id)
+                    .execute(&state.db)
+                    .await;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Cron sync_pending_qris: GoPay check failed for topup {} (qris_id={}): {}",
+                    topup_id, qris_id, e
+                );
+            }
+        }
+    }
+
+    // 2. Pending QRIS order payments
+    let pending_payments: Vec<(String, String, String, Option<chrono::DateTime<chrono::Utc>>)> =
+        sqlx::query_as(
+            "SELECT payment_id, order_id, qris_id, expires_at FROM payments \
+             WHERE status = 'MENUNGGU' AND qris_id IS NOT NULL AND qris_id != '' \
+             ORDER BY created_at ASC LIMIT 25",
+        )
+        .fetch_all(&state.db)
+        .await?;
+
+    for (payment_id, order_id, qris_id, expires_at) in pending_payments {
+        match state.gopay.check_qr_status(&qris_id).await {
+            Ok(qr_result) => {
+                let qr_status = qr_result.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
+
+                if paid && qr_status == "PAID" {
+                    let (txn_id, issuer) =
+                        crate::services::gopay_client::extract_qr_status_meta(&qr_result);
+                    let upd = sqlx::query(
+                        "UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS', \
+                         gopay_transaction_id = COALESCE($1, gopay_transaction_id), \
+                         payer_issuer = COALESCE($2, payer_issuer) \
+                         WHERE payment_id = $3 AND status = 'MENUNGGU'",
+                    )
+                    .bind(txn_id.as_deref())
+                    .bind(issuer.as_deref())
+                    .bind(&payment_id)
+                    .execute(&state.db)
+                    .await?;
+
+                    if upd.rows_affected() > 0 {
+                        let _ = sqlx::query(
+                            "UPDATE orders SET status = 'PENDING' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'",
+                        )
+                        .bind(&order_id)
+                        .execute(&state.db)
+                        .await;
+                        state.broadcast_order_by_id(&order_id, false).await;
+                        tracing::info!(
+                            "Cron sync_pending_qris: payment {} (order {}) confirmed LUNAS via server poll",
+                            payment_id, order_id
+                        );
+                        crate::services::order_processor::spawn_process_order_after_payment(
+                            state.clone(),
+                            order_id,
+                        );
+                    }
+                } else if qr_status == "EXPIRED"
+                    || expires_at
+                        .map(|exp| now > exp + chrono::Duration::seconds(30))
+                        .unwrap_or(false)
+                {
+                    let _ = sqlx::query(
+                        "UPDATE payments SET status = 'KADALUARSA' WHERE payment_id = $1 AND status = 'MENUNGGU'",
+                    )
+                    .bind(&payment_id)
+                    .execute(&state.db)
+                    .await;
+                    let _ = sqlx::query(
+                        "UPDATE orders SET status = 'EXPIRED', status_note = 'Pembayaran kedaluwarsa' \
+                         WHERE order_id = $1 AND status = 'PENDING_PAYMENT'",
+                    )
+                    .bind(&order_id)
+                    .execute(&state.db)
+                    .await;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Cron sync_pending_qris: GoPay check failed for payment {} (qris_id={}): {}",
+                    payment_id, qris_id, e
+                );
+            }
+        }
+    }
+
+    Ok(())
 }
 
 async fn expire_payments(state: &Arc<AppState>) -> Result<(), sqlx::Error> {
+    // 2-minute grace period so `sync_pending_qris` always verifies with GoPay before mass expiry
     let pay_result = sqlx::query(
         "UPDATE payments SET status = 'KADALUARSA' \
-         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()"
+         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW() - INTERVAL '2 minutes'"
     )
     .execute(&state.db)
     .await?;
@@ -58,7 +217,7 @@ async fn expire_payments(state: &Arc<AppState>) -> Result<(), sqlx::Error> {
 
     let topup_result = sqlx::query(
         "UPDATE topups SET status = 'KADALUARSA' \
-         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()"
+         WHERE status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW() - INTERVAL '2 minutes'"
     )
     .execute(&state.db)
     .await?;

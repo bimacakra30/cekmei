@@ -3,6 +3,45 @@ use std::sync::Arc;
 use crate::error::{AppError, AppResult};
 use crate::AppState;
 
+/// Spawns `process_order_after_payment` inside a detached Tokio task so that
+/// cancelling an HTTP request (browser redirect, tab close, or webhook caller
+/// timeout) can never abort an in-flight provider API call before saving results.
+pub fn spawn_process_order_after_payment(
+    state: Arc<AppState>,
+    order_id: String,
+) -> tokio::task::JoinHandle<Result<(), String>> {
+    tokio::spawn(async move {
+        match process_order_after_payment(&state, &order_id).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let msg = e.to_string();
+                tracing::error!("[ProcessOrder] Order {} failed: {}", order_id, msg);
+                let note: String = format!("Gagal proses otomatis: {}", msg)
+                    .chars()
+                    .take(255)
+                    .collect();
+                let _ = sqlx::query(
+                    "UPDATE orders SET status = 'FAILED', status_note = $1 \
+                     WHERE order_id = $2 AND status IN ('PENDING', 'PROCESSING')",
+                )
+                .bind(&note)
+                .bind(&order_id)
+                .execute(&state.db)
+                .await;
+                let refunded = crate::services::wallet_service::refund_order_if_needed(
+                    &state,
+                    &order_id,
+                    Some(&note),
+                )
+                .await
+                .unwrap_or(false);
+                state.broadcast_order_by_id(&order_id, refunded).await;
+                Err(msg)
+            }
+        }
+    })
+}
+
 pub async fn process_order_after_payment(
     state: &Arc<AppState>,
     order_id: &str,
@@ -124,9 +163,20 @@ pub async fn process_order_after_payment(
         let data_payload = crate::services::ceirgo_client::build_order_data(&api_type, &imei_list);
 
         match state.ceirgo.create_order(&api_service_id, data_payload).await {
-            Ok(resp) => {
+            Ok(raw_resp) => {
+                let resp = raw_resp
+                    .get("data")
+                    .filter(|d| {
+                        d.is_object()
+                            && (d.get("order_id").is_some()
+                                || d.get("id").is_some()
+                                || d.get("status").is_some())
+                    })
+                    .unwrap_or(&raw_resp);
+
                 let remote_order_id = resp
                     .get("order_id")
+                    .or_else(|| resp.get("id"))
                     .map(|v| match v {
                         serde_json::Value::Number(n) => n.to_string(),
                         serde_json::Value::String(s) => s.clone(),
@@ -150,17 +200,30 @@ pub async fn process_order_after_payment(
                 let processed_error = resp.get("processed_error").and_then(|v| v.as_i64()).unwrap_or(0);
                 let err_msg = resp.get("error_message").and_then(|v| v.as_str());
                 let msg = resp.get("message").and_then(|v| v.as_str());
+                let result_val = resp
+                    .get("result")
+                    .or_else(|| resp.get("result_payload"))
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+
+                tracing::info!(
+                    "[ProcessOrder] Order {}: CeirGO response status={}, remote_id={}, has_result={}",
+                    order_id,
+                    remote_status,
+                    stored_remote_id,
+                    !result_val.is_null()
+                );
 
                 let envelope = serde_json::json!({
                     "provider": "ceirgo",
                     "service_code": api_service_id,
-                    "ceirgo_order_id": resp.get("order_id"),
+                    "ceirgo_order_id": resp.get("order_id").or_else(|| resp.get("id")),
                     "reference_id": reference_id,
                     "status": remote_status,
                     "processed": processed,
                     "processed_success": processed_success,
                     "processed_error": processed_error,
-                    "result": resp.get("result").cloned().unwrap_or(serde_json::Value::Null),
+                    "result": result_val,
                     "error_message": err_msg,
                 });
 

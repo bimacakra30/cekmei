@@ -120,3 +120,22 @@ impl GopayClient {
         crate::utils::crypto::verify_hmac_sha256(self.api_key.as_bytes(), body, signature)
     }
 }
+
+/// Extracts optional `(gopay_transaction_id, payer_issuer)` metadata from a
+/// `/api/qr-status/{qris_id}` response if the gateway includes transaction details.
+pub fn extract_qr_status_meta(qr_result: &serde_json::Value) -> (Option<String>, Option<String>) {
+    let tx = qr_result.get("transaction").unwrap_or(qr_result);
+    let txn_id = tx
+        .get("transaction_id")
+        .or_else(|| qr_result.get("transaction_id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let issuer = tx
+        .get("payer_issuer")
+        .or_else(|| qr_result.get("payer_issuer"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    (txn_id, issuer)
+}

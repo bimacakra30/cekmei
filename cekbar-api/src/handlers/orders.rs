@@ -218,15 +218,12 @@ async fn create(
         let mut refunded = false;
         let mut process_err: Option<String> = None;
 
-        if let Err(e) = crate::services::order_processor::process_order_after_payment(&state, &order_id).await {
-            let msg = e.to_string();
-            tracing::error!("Balance order {} processing failed: {}", order_id, msg);
-            let note: String = format!("Gagal proses otomatis: {}", msg).chars().take(255).collect();
-            let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
-                .bind(&note)
-                .bind(&order_id)
-                .execute(&state.db)
-                .await;
+        // Run inside a detached task so closing/refreshing the browser cannot abort CeirGO mid-call
+        let proc_handle = crate::services::order_processor::spawn_process_order_after_payment(
+            state.clone(),
+            order_id.clone(),
+        );
+        if let Ok(Err(msg)) = proc_handle.await {
             process_err = Some(msg);
         }
 

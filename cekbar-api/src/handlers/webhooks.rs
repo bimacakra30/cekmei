@@ -38,6 +38,17 @@ async fn gopay(
         return Err(AppError::BadRequest("Missing required fields".into()));
     }
 
+    tracing::info!(
+        "GoPay webhook received: event={}, trx_id={}, has_sig={}",
+        event,
+        trx_id,
+        !headers
+            .get("x-webhook-signature")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .is_empty()
+    );
+
     // Verify HMAC signature
     let signature = headers.get("x-webhook-signature")
         .and_then(|v| v.to_str().ok())
@@ -72,7 +83,7 @@ async fn gopay(
                     if event != "payment.success" {
                         return Ok(Json(json!({ "received": true })));
                     }
-                    if topup_status != "MENUNGGU" {
+                    if topup_status != "MENUNGGU" && topup_status != "KADALUARSA" {
                         return Ok(Json(json!({ "received": true, "message": "Already processed" })));
                     }
 
@@ -152,17 +163,11 @@ async fn gopay(
 
     state.broadcast_order_by_id(&order_id, false).await;
 
-    // Process order
-    if let Err(e) = crate::services::order_processor::process_order_after_payment(&state, &order_id).await {
-        tracing::error!("GoPay webhook: process order {} failed: {}", order_id, e);
-        let msg: String = format!("Gagal proses otomatis: {}", e).chars().take(255).collect();
-        let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
-            .bind(&msg)
-            .bind(&order_id)
-            .execute(&state.db)
-            .await;
-        state.broadcast_order_by_id(&order_id, false).await;
-    }
+    // Spawn order processing detached so webhook returns 200 immediately and cannot be aborted by caller timeout
+    crate::services::order_processor::spawn_process_order_after_payment(
+        state.clone(),
+        order_id.clone(),
+    );
 
     Ok(Json(json!({ "received": true })))
 }

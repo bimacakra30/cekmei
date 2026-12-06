@@ -39,7 +39,7 @@ pub struct CeirgoFlatService {
 impl CeirgoClient {
     pub fn new(config: &AppConfig) -> Self {
         let client = Client::builder()
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(90))
             .build()
             .expect("Failed to build HTTP client");
 

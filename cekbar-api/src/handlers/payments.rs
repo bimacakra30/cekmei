@@ -51,20 +51,58 @@ async fn get_payment(
         return Err(AppError::Forbidden);
     }
 
-    // Auto-expire check
+    // Auto-expire check (verify with GoPay first so paid QRIS is never wrongly expired)
     let mut status = p.status.clone();
     if status == "MENUNGGU" {
         if let Some(ref expires) = p.expires_at {
             if Utc::now() > *expires {
-                sqlx::query("UPDATE payments SET status = 'KADALUARSA' WHERE payment_id = $1 AND status = 'MENUNGGU'")
-                    .bind(&payment_id)
-                    .execute(&state.db)
-                    .await?;
-                sqlx::query("UPDATE orders SET status = 'EXPIRED' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'")
-                    .bind(&p.order_id)
-                    .execute(&state.db)
-                    .await?;
-                status = "KADALUARSA".into();
+                let mut paid_now = false;
+                if let Some(ref qid) = p.qris_id {
+                    if !qid.is_empty() {
+                        if let Ok(qr_result) = state.gopay.check_qr_status(qid).await {
+                            let qr_status = qr_result.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                            let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
+                            if paid && qr_status == "PAID" {
+                                let (txn_id, issuer) = crate::services::gopay_client::extract_qr_status_meta(&qr_result);
+                                let upd = sqlx::query(
+                                    "UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS', \
+                                     gopay_transaction_id = COALESCE($1, gopay_transaction_id), \
+                                     payer_issuer = COALESCE($2, payer_issuer) \
+                                     WHERE payment_id = $3 AND status = 'MENUNGGU'"
+                                )
+                                .bind(txn_id.as_deref())
+                                .bind(issuer.as_deref())
+                                .bind(&payment_id)
+                                .execute(&state.db)
+                                .await?;
+                                if upd.rows_affected() > 0 {
+                                    sqlx::query("UPDATE orders SET status = 'PENDING' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'")
+                                        .bind(&p.order_id)
+                                        .execute(&state.db)
+                                        .await?;
+                                    state.broadcast_order_by_id(&p.order_id, false).await;
+                                    crate::services::order_processor::spawn_process_order_after_payment(
+                                        state.clone(),
+                                        p.order_id.clone(),
+                                    );
+                                }
+                                status = "LUNAS".into();
+                                paid_now = true;
+                            }
+                        }
+                    }
+                }
+                if !paid_now {
+                    sqlx::query("UPDATE payments SET status = 'KADALUARSA' WHERE payment_id = $1 AND status = 'MENUNGGU'")
+                        .bind(&payment_id)
+                        .execute(&state.db)
+                        .await?;
+                    sqlx::query("UPDATE orders SET status = 'EXPIRED' WHERE order_id = $1 AND status = 'PENDING_PAYMENT'")
+                        .bind(&p.order_id)
+                        .execute(&state.db)
+                        .await?;
+                    status = "KADALUARSA".into();
+                }
             }
         }
     }
@@ -197,7 +235,7 @@ async fn sync_payment(
     };
 
     // Check QR status from GoPay
-    match state.gopay.check_qr_status(&qris_id).await {
+    let (gopay_txn_id, payer_issuer) = match state.gopay.check_qr_status(&qris_id).await {
         Ok(qr_result) => {
             let qr_status = qr_result.get("status").and_then(|v| v.as_str()).unwrap_or("");
             let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -217,15 +255,23 @@ async fn sync_payment(
             if !paid || qr_status != "PAID" {
                 return Ok(Json(json!({ "status": p.status, "synced": false, "message": "Masih menunggu pembayaran" })));
             }
+            crate::services::gopay_client::extract_qr_status_meta(&qr_result)
         }
         Err(e) => {
             tracing::error!("QR status check failed: {e}");
             return Ok(Json(json!({ "status": p.status, "synced": false, "message": "Gagal cek status QRIS" })));
         }
-    }
+    };
 
     // Mark as LUNAS (atomic guard so concurrent webhook + sync_payment cannot double-process)
-    let update_res = sqlx::query("UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS' WHERE payment_id = $1 AND status = 'MENUNGGU'")
+    let update_res = sqlx::query(
+        "UPDATE payments SET status = 'LUNAS', confirmed_at = NOW(), payment_type = 'QRIS', \
+         gopay_transaction_id = COALESCE($1, gopay_transaction_id), \
+         payer_issuer = COALESCE($2, payer_issuer) \
+         WHERE payment_id = $3 AND status = 'MENUNGGU'"
+    )
+        .bind(gopay_txn_id.as_deref())
+        .bind(payer_issuer.as_deref())
         .bind(&payment_id)
         .execute(&state.db)
         .await?;
@@ -239,26 +285,20 @@ async fn sync_payment(
         .execute(&state.db)
         .await?;
 
-    // Process order
-    let (order_processed, order_error) = match crate::services::order_processor::process_order_after_payment(&state, &p.order_id).await {
-        Ok(_) => (true, None),
-        Err(e) => {
-            let msg = e.to_string();
-            let _ = sqlx::query("UPDATE orders SET status = 'FAILED', status_note = $1 WHERE order_id = $2")
-                .bind(&msg[..msg.len().min(255)])
-                .bind(&p.order_id)
-                .execute(&state.db)
-                .await;
-            (false, Some(msg))
-        }
-    };
+    state.broadcast_order_by_id(&p.order_id, false).await;
+
+    // Spawn order processing detached so browser redirect/tab close cannot abort provider API call mid-flight
+    crate::services::order_processor::spawn_process_order_after_payment(
+        state.clone(),
+        p.order_id.clone(),
+    );
 
     Ok(Json(json!({
         "status": "LUNAS",
         "synced": true,
         "message": "Pembayaran berhasil terverifikasi",
-        "orderProcessed": order_processed,
-        "orderError": order_error,
+        "orderProcessed": true,
+        "orderError": null,
     })))
 }
 

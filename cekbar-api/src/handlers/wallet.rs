@@ -103,9 +103,9 @@ async fn create_topup(
         )));
     }
 
-    // Expire any stale pending topups for this user first
+    // Expire any stale pending topups for this user (with 2-min grace so server QRIS poller checks GoPay first)
     let _ = sqlx::query(
-        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = $1 AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()",
+        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = $1 AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW() - INTERVAL '2 minutes'",
     )
     .bind(user.id)
     .execute(&state.db)
@@ -190,9 +190,9 @@ async fn list_topups(
     Extension(user): Extension<CurrentUser>,
     Query(q): Query<TopupListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    // Auto-expire stale topups for this user
+    // Auto-expire stale topups for this user (2-min grace window for server QRIS poller)
     let _ = sqlx::query(
-        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = $1 AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW()",
+        "UPDATE topups SET status = 'KADALUARSA' WHERE user_id = $1 AND status = 'MENUNGGU' AND expires_at IS NOT NULL AND expires_at < NOW() - INTERVAL '2 minutes'",
     )
     .bind(user.id)
     .execute(&state.db)
@@ -306,11 +306,37 @@ async fn get_topup(
     if t.status == "MENUNGGU" {
         if let Some(expires) = t.expires_at {
             if Utc::now() > expires {
-                sqlx::query("UPDATE topups SET status = 'KADALUARSA' WHERE topup_id = $1 AND status = 'MENUNGGU'")
-                    .bind(&topup_id)
-                    .execute(&state.db)
-                    .await?;
-                t.status = "KADALUARSA".into();
+                // Verify with GoPay before ever marking KADALUARSA
+                let mut paid_now = false;
+                if let Some(ref qid) = t.qris_id {
+                    if !qid.is_empty() {
+                        if let Ok(qr_result) = state.gopay.check_qr_status(qid).await {
+                            let qr_status = qr_result.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                            let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
+                            if paid && qr_status == "PAID" {
+                                let (txn_id, issuer) = crate::services::gopay_client::extract_qr_status_meta(&qr_result);
+                                let _ = wallet_service::confirm_topup_payment(
+                                    &state,
+                                    &topup_id,
+                                    Utc::now(),
+                                    txn_id.as_deref(),
+                                    issuer.as_deref(),
+                                )
+                                .await;
+                                t.status = "LUNAS".into();
+                                t.confirmed_at = Some(Utc::now());
+                                paid_now = true;
+                            }
+                        }
+                    }
+                }
+                if !paid_now {
+                    sqlx::query("UPDATE topups SET status = 'KADALUARSA' WHERE topup_id = $1 AND status = 'MENUNGGU'")
+                        .bind(&topup_id)
+                        .execute(&state.db)
+                        .await?;
+                    t.status = "KADALUARSA".into();
+                }
             }
         }
     }
@@ -448,7 +474,7 @@ async fn sync_topup(
         }
     };
 
-    match state.gopay.check_qr_status(&qris_id).await {
+    let (gopay_txn_id, payer_issuer) = match state.gopay.check_qr_status(&qris_id).await {
         Ok(qr_result) => {
             let qr_status = qr_result.get("status").and_then(|v| v.as_str()).unwrap_or("");
             let paid = qr_result.get("paid").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -472,6 +498,7 @@ async fn sync_topup(
                     "message": "Masih menunggu pembayaran",
                 })));
             }
+            crate::services::gopay_client::extract_qr_status_meta(&qr_result)
         }
         Err(e) => {
             tracing::error!("Topup QR status check failed: {e}");
@@ -481,14 +508,14 @@ async fn sync_topup(
                 "message": "Gagal cek status QRIS",
             })));
         }
-    }
+    };
 
     let newly_credited = wallet_service::confirm_topup_payment(
         &state,
         &topup_id,
         Utc::now(),
-        None,
-        None,
+        gopay_txn_id.as_deref(),
+        payer_issuer.as_deref(),
     )
     .await?;
 

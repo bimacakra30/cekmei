@@ -99,7 +99,7 @@ pub async fn confirm_topup_payment(
                confirmed_at = $1,
                gopay_transaction_id = COALESCE($2, gopay_transaction_id),
                payer_issuer = COALESCE($3, payer_issuer)
-           WHERE topup_id = $4 AND status = 'MENUNGGU'"#,
+           WHERE topup_id = $4 AND status IN ('MENUNGGU', 'KADALUARSA')"#,
     )
     .bind(confirmed_at)
     .bind(gopay_txn_id)

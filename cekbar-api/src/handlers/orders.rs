@@ -128,24 +128,11 @@ async fn create(
 
     let imei_count = unique_imeis.len() as f64;
 
-    // CEIRID balance check
+    // Legacy CEIRID provider is retired
     if service.api_provider == "ceir" {
-        let total_buy = imei_count * buy_price;
-        match state.ceirid.get_balance().await {
-            Ok(balance) => {
-                let credit = crate::services::ceirid_client::extract_credit(&balance).unwrap_or(0.0);
-                if credit < total_buy {
-                    return Err(AppError::BadRequest(
-                        "Layanan sedang tidak tersedia untuk saat ini. Silakan hubungi admin.".into(),
-                    ));
-                }
-            }
-            Err(_) => {
-                return Err(AppError::BadRequest(
-                    "Tidak dapat memverifikasi ketersediaan layanan. Silakan coba beberapa saat lagi.".into(),
-                ));
-            }
-        }
+        return Err(AppError::BadRequest(
+            "Layanan CEIRID sudah dinonaktifkan. Silakan pilih layanan lain.".into(),
+        ));
     }
 
     // CeirGO balance check
@@ -699,103 +686,13 @@ async fn refresh_status(
         }
     }
 
-    // Roamer status poll
-    if api_type == "roamer" {
-        if let Some(ref ceir_id) = order.ceir_order_id {
-            let ceir_status = state.ceirid.get_roamer_status(ceir_id).await?;
-            let order_status = ceir_status.get("order_status").and_then(|v| v.as_str()).unwrap_or("processing");
-            let new_status = map_ceirid_status(order_status);
-            let status_note_raw = ceir_status.get("status_note").and_then(|v| v.as_str()).unwrap_or("-");
-            let status_note = if status_note_raw == "-" || status_note_raw.is_empty() { "Menunggu proses..." } else { status_note_raw };
-            let admin_note = ceir_status.get("admin_note").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-
-            if new_status != order.status || Some(status_note.to_string()) != order.status_note || admin_note.is_some() {
-                let completed = if new_status == "SUCCESS" { "NOW()" } else { "NULL" };
-                sqlx::query(&format!(
-                    "UPDATE orders SET status = $1, status_note = $2, admin_note = COALESCE($3, admin_note), completed_at = {} WHERE order_id = $4",
-                    completed
-                ))
-                .bind(&new_status)
-                .bind(status_note)
-                .bind(admin_note)
-                .bind(&order_id)
-                .execute(&state.db)
-                .await?;
-
-                if new_status == "SUCCESS" {
-                    let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &order_id).await;
-                }
-
-                let refunded = if new_status == "FAILED" {
-                    crate::services::wallet_service::refund_order_if_needed(
-                        &state,
-                        &order_id,
-                        Some(status_note),
-                    )
-                    .await
-                    .unwrap_or(false)
-                } else {
-                    false
-                };
-                state.broadcast_order_by_id(&order_id, refunded).await;
-            }
-
-            return Ok(Json(json!({
-                "orderId": order.order_id,
-                "status": new_status,
-                "statusNote": status_note,
-                "adminNote": admin_note.or(order.admin_note.as_deref()),
-                "ceirStatus": order_status,
-                "final": new_status == "SUCCESS" || new_status == "FAILED"
-            })));
-        }
-    }
-
-    // CEIR check status poll
-    if api_type == "ceir" {
-        if let Some(ref ceir_id) = order.ceir_order_id {
-            let mut ceir_status = state.ceirid.get_order_status(ceir_id).await?;
-            let result = ceir_status.get("result").cloned();
-
-            if let Some(obj) = ceir_status.as_object_mut() {
-                if !obj.contains_key("service_id") {
-                    if let Ok(sid) = order.service_id.parse::<i64>() {
-                        obj.insert("service_id".to_string(), json!(sid));
-                    }
-                }
-                if !obj.contains_key("ceir_order_id") {
-                    obj.insert("ceir_order_id".to_string(), json!(ceir_id));
-                }
-            }
-
-            if result.is_some() && order.results.is_none() {
-                sqlx::query(
-                    "UPDATE orders SET results = ($1::text)::jsonb, status = 'SUCCESS', completed_at = NOW() WHERE order_id = $2"
-                )
-                .bind(serde_json::to_string(&ceir_status).unwrap_or_default())
-                .bind(&order_id)
-                .execute(&state.db)
-                .await?;
-                let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &order_id).await;
-                state.broadcast_order_by_id(&order_id, false).await;
-            }
-
-            return Ok(Json(json!({
-                "orderId": order.order_id,
-                "status": "SUCCESS",
-                "ceirOrderStatus": ceir_status.get("status"),
-                "result": result,
-                "results": ceir_status,
-                "final": true
-            })));
-        }
-    }
+    let _ = api_type;
 
     Ok(Json(json!({
         "orderId": order.order_id,
         "status": order.status,
         "statusNote": order.status_note,
-        "message": "Tidak bisa poll status dari CEIR (ceir_order_id tidak ada)"
+        "message": "Tidak bisa poll status dari provider (ceir_order_id tidak ditemukan)"
     })))
 }
 
@@ -876,14 +773,4 @@ struct RefreshRow {
     results: Option<String>,
     api_provider: Option<String>,
     api_type: Option<String>,
-}
-
-fn map_ceirid_status(status: &str) -> String {
-    match status {
-        "pending" => "PENDING".into(),
-        "processing" => "PROCESSING".into(),
-        "success" => "SUCCESS".into(),
-        "failed" => "FAILED".into(),
-        _ => "PROCESSING".into(),
-    }
 }

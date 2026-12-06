@@ -5,12 +5,7 @@ pub struct AppConfig {
     pub session_secret: String,
     pub jwt_secret: String,
 
-    // CEIRID
-    pub ceirid_api_url: String,
-    pub ceirid_api_key: String,
-    pub ceirid_webhook_secret: String,
-
-    // CeirGO (side-by-side REST provider; optional until configured in .env)
+    // CeirGO REST provider (optional until CEIRGO_API_KEY is configured in .env)
     pub ceirgo_api_url: String,
     pub ceirgo_api_key: String,
     pub ceirgo_webhook_secret: String,
@@ -42,10 +37,6 @@ impl AppConfig {
             app_url: env_required("APP_URL"),
             session_secret: env_required("SESSION_SECRET"),
             jwt_secret: env_or("JWT_SECRET", &env_required("SESSION_SECRET")),
-
-            ceirid_api_url: env_required("CEIRID_API_URL"),
-            ceirid_api_key: env_required("CEIRID_API_KEY"),
-            ceirid_webhook_secret: env_required("CEIRID_WEBHOOK_SECRET"),
 
             ceirgo_api_url: env_or("CEIRGO_API_URL", "https://ceirgo.id"),
             ceirgo_api_key: env_or("CEIRGO_API_KEY", ""),

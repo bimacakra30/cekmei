@@ -27,7 +27,6 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/orders/{orderId}/warranty", patch(update_order_warranty))
         .route("/services", get(get_services).post(create_service))
         .route("/services/{id}", patch(update_service).delete(delete_service))
-        .route("/services/sync", post(sync_services))
         .route("/services/sync-ceirgo", post(sync_ceirgo_services))
         .route("/services/sync-status", get(sync_status))
         .route("/services/batch", patch(batch_update_services).delete(batch_delete_services))
@@ -193,14 +192,7 @@ async fn get_stats(
         "SELECT COALESCE(SUM(t.amount), 0)::bigint FROM topups t WHERE t.status = 'LUNAS' {}", topup_df
     )).fetch_one(&state.db).await?;
 
-    // CEIRID balance
-    let ceir_balance: Option<f64> = match state.ceirid.get_balance().await {
-        Ok(b) => b.get("data").and_then(|d| d.get("credit")).and_then(|v| v.as_f64())
-            .or_else(|| b.get("credit").and_then(|v| v.as_f64())),
-        Err(e) => { tracing::error!("Gagal fetch saldo CEIRID: {}", e); None }
-    };
-
-    // CeirGO balance (side-by-side)
+    // CeirGO balance
     let ceirgo_configured = state.ceirgo.is_configured();
     let ceirgo_balance: Option<f64> = if ceirgo_configured {
         match state.ceirgo.get_balance().await {
@@ -222,7 +214,6 @@ async fn get_stats(
             "activeUsers": au.0,
             "ordersToday": ot.0,
             "pendingOrders": po.0,
-            "ceirBalance": ceir_balance,
             "ceirgoBalance": ceirgo_balance,
             "ceirgoConfigured": ceirgo_configured,
             "totalUserBalance": total_user_balance,
@@ -1335,94 +1326,6 @@ async fn delete_service(
     Ok(Json(json!({ "message": "Layanan berhasil dihapus" })))
 }
 
-// ── POST /admin/services/sync ──────────────────────────────────────────
-
-async fn sync_services(
-    State(state): State<Arc<AppState>>,
-    user: CurrentUser,
-) -> AppResult<Json<serde_json::Value>> {
-    if !is_admin(&user) {
-        return Err(AppError::Forbidden);
-    }
-
-    let api_services = state.ceirid.fetch_service_list().await
-        .map_err(|e| AppError::Internal(format!("Gagal fetch layanan CEIR: {}", e)))?;
-
-    let flat = crate::services::ceirid_client::flatten_services(&api_services);
-
-    if flat.is_empty() {
-        return Err(AppError::BadRequest("Tidak ada layanan dari API".into()));
-    }
-
-    let existing_ids: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
-        "SELECT service_id FROM services"
-    )
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .collect();
-
-    let mut inserted = 0usize;
-    let mut updated = 0usize;
-
-    for svc in &flat {
-        if existing_ids.contains(&svc.service_id) {
-            updated += 1;
-        } else {
-            inserted += 1;
-        }
-        let default_category = if svc.api_type == "roamer" { "unblock-imei" } else { "cek-imei" };
-        let maxlen_str = svc.custom_field_maxlen.map(|v| v.to_string()).unwrap_or_default();
-        sqlx::query(
-            "INSERT INTO services (service_id, service_name, group_name, category, buy_price, time_info, \
-             min_qty, max_qty, custom_field_name, custom_field_regex, custom_field_maxlen, \
-             allow_bulk, api_provider, api_service_id, api_type, last_synced_at) \
-             VALUES ($1, $2, $3, $4, ($5::float8)::numeric, $6, $7, $8, $9, $10, $11, $12, 'ceir', $13, $14, NOW()) \
-             ON CONFLICT (service_id) DO UPDATE SET \
-             service_name = EXCLUDED.service_name, group_name = EXCLUDED.group_name, \
-             category = COALESCE(services.category, EXCLUDED.category), \
-             buy_price = EXCLUDED.buy_price, time_info = EXCLUDED.time_info, \
-             min_qty = EXCLUDED.min_qty, max_qty = EXCLUDED.max_qty, \
-             custom_field_name = EXCLUDED.custom_field_name, custom_field_regex = EXCLUDED.custom_field_regex, \
-             custom_field_maxlen = EXCLUDED.custom_field_maxlen, allow_bulk = EXCLUDED.allow_bulk, \
-             api_provider = EXCLUDED.api_provider, api_service_id = EXCLUDED.api_service_id, api_type = EXCLUDED.api_type, \
-             last_synced_at = NOW()"
-        )
-        .bind(&svc.service_id).bind(&svc.service_name).bind(&svc.group_name)
-        .bind(default_category)
-        .bind(svc.buy_price).bind(&svc.time_info)
-        .bind(svc.min_qty.unwrap_or(1)).bind(svc.max_qty.as_deref().unwrap_or(""))
-        .bind(svc.custom_field_name.as_deref().unwrap_or(""))
-        .bind(svc.custom_field_regex.as_deref().unwrap_or(""))
-        .bind(&maxlen_str)
-        .bind(svc.allow_bulk.unwrap_or(false))
-        .bind(&svc.service_id).bind(&svc.api_type)
-        .execute(&state.db).await?;
-    }
-
-    let account = match state.ceirid.get_balance().await {
-        Ok(b) => {
-            let credit = b.get("data").and_then(|d| d.get("credit")).and_then(|v| v.as_f64())
-                .or_else(|| b.get("credit").and_then(|v| v.as_f64()))
-                .unwrap_or(0.0);
-            Some(json!({ "credit": credit.to_string(), "currency": "IDR" }))
-        }
-        Err(_) => None,
-    };
-
-    let count = flat.len();
-    Ok(Json(json!({
-        "message": "Sinkronisasi CEIRID berhasil",
-        "summary": {
-            "totalFromApi": count,
-            "synced": count,
-            "inserted": inserted,
-            "updated": updated,
-        },
-        "account": account,
-    })))
-}
-
 // ── POST /admin/services/sync-ceirgo ───────────────────────────────────
 
 async fn sync_ceirgo_services(
@@ -2078,13 +1981,16 @@ async fn get_info(
         "SELECT COUNT(*) FROM users WHERE status = 'active' AND role = 'user'"
     ).fetch_one(&state.db).await?;
 
-    let ceir_balance: Option<f64> = match state.ceirid.get_balance().await {
-        Ok(b) => b.get("data").and_then(|d| d.get("credit")).and_then(|v| v.as_f64())
-            .or_else(|| b.get("credit").and_then(|v| v.as_f64())),
-        Err(e) => { tracing::error!("getBalance failed: {}", e); None }
+    let ceirgo_balance: Option<f64> = if state.ceirgo.is_configured() {
+        match state.ceirgo.get_balance().await {
+            Ok(b) => Some(b.balance),
+            Err(e) => { tracing::error!("getBalance CeirGO failed: {}", e); None }
+        }
+    } else {
+        None
     };
 
-    Ok(Json(json!({ "activeUsers": active_users, "ceirBalance": ceir_balance })))
+    Ok(Json(json!({ "activeUsers": active_users, "ceirgoBalance": ceirgo_balance })))
 }
 
 // ── POST /admin/users/{id}/balance ────────────────────────────────────

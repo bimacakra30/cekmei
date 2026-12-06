@@ -13,7 +13,6 @@ pub struct TelegramNotifier {
     client: Client,
     bot_token: String,
     chat_id: String,
-    last_low_ceir_alert: Arc<Mutex<Option<Instant>>>,
     last_low_ceirgo_alert: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -171,7 +170,6 @@ impl TelegramNotifier {
                 .unwrap_or_else(|_| Client::new()),
             bot_token: bot_token.trim().to_string(),
             chat_id: chat_id.trim().to_string(),
-            last_low_ceir_alert: Arc::new(Mutex::new(None)),
             last_low_ceirgo_alert: Arc::new(Mutex::new(None)),
         }
     }
@@ -610,11 +608,6 @@ impl TelegramNotifier {
         if let Err(e) = self.send_message(&text).await {
             tracing::error!("Gagal kirim alert saldo {} menipis: {}", provider_label, e);
         }
-    }
-
-    pub async fn notify_low_ceir_balance_if_needed(&self, current_balance: f64, threshold: f64) {
-        self.notify_low_provider_balance("CEIRID", &self.last_low_ceir_alert, current_balance, threshold)
-            .await;
     }
 
     pub async fn notify_low_ceirgo_balance_if_needed(&self, current_balance: f64, threshold: f64) {

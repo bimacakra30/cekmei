@@ -1,5 +1,5 @@
 import { formatRupiah } from "@/lib/utils";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   Search,
   RefreshCw,
@@ -65,7 +65,6 @@ export default function AdminLayananPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterGroup, setFilterGroup] = useState("ALL");
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
   const [syncingCeirgo, setSyncingCeirgo] = useState(false);
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -76,7 +75,6 @@ export default function AdminLayananPage() {
   const [editWarrantyDays, setEditWarrantyDays] = useState("");
   const [savingId, setSavingId] = useState<number | null>(null);
   const [lastSyncedInfo, setLastSyncedInfo] = useState<string | null>(null);
-  const initializedRef = useRef(false);
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [batchLoading, setBatchLoading] = useState(false);
@@ -127,15 +125,17 @@ export default function AdminLayananPage() {
     }
   }, [filterGroup, searchQuery, currentPage, perPage]);
 
+  // Read last sync timestamp from DB only — never auto-sync external provider APIs
   useEffect(() => {
     let cancelled = false;
 
-    async function checkAndSync() {
+    async function loadSyncStatus() {
       try {
         const statusRes = await fetch("/api/admin/services/sync-status");
+        if (!statusRes.ok) return;
         const status = await statusRes.json();
 
-        if (status.minutesAgo !== null) {
+        if (!cancelled && status.minutesAgo !== null && status.minutesAgo !== undefined) {
           if (status.minutesAgo < 1) {
             setLastSyncedInfo("Baru saja");
           } else if (status.minutesAgo < 60) {
@@ -144,71 +144,17 @@ export default function AdminLayananPage() {
             setLastSyncedInfo(`${Math.floor(status.minutesAgo / 60)} jam lalu`);
           }
         }
-
-        if (status.isStale && !cancelled) {
-          setSyncing(true);
-          setSyncResult(null);
-
-          const syncRes = await fetch("/api/admin/services/sync", { method: "POST" });
-          const syncData = await syncRes.json();
-
-          if (!cancelled) {
-            if (syncRes.ok) {
-              setSyncResult(
-                `✓ Auto-sync berhasil — ${syncData.summary.totalFromApi} layanan (${syncData.summary.inserted} baru, ${syncData.summary.updated} diperbarui)`
-              );
-              setLastSyncedInfo("Baru saja");
-            } else {
-              setSyncResult(`✗ Auto-sync gagal: ${syncData.error}`);
-            }
-            setSyncing(false);
-            initializedRef.current = true;
-            fetchServices();
-          }
-        } else if (!cancelled) {
-          initializedRef.current = true;
-          fetchServices();
-        }
       } catch {
-        if (!cancelled) {
-          initializedRef.current = true;
-          fetchServices();
-        }
       }
     }
 
-    checkAndSync();
+    loadSyncStatus();
     return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (!initializedRef.current) return;
     fetchServices();
   }, [fetchServices]);
-
-  async function handleSync() {
-    setSyncing(true);
-    setSyncResult(null);
-    try {
-      const res = await fetch("/api/admin/services/sync", { method: "POST" });
-      const data = await res.json();
-
-      if (res.ok) {
-        setSyncResult(
-          `✓ Sinkron CEIRID berhasil — ${data.summary.totalFromApi} layanan (${data.summary.inserted} baru, ${data.summary.updated} diperbarui)`
-        );
-        setLastSyncedInfo("Baru saja");
-        fetchServices();
-      } else {
-        setSyncResult(`✗ ${data.error}`);
-      }
-    } catch {
-      setSyncResult("✗ Gagal terhubung ke server");
-    } finally {
-      setSyncing(false);
-    }
-  }
 
   async function handleSyncCeirgo() {
     setSyncingCeirgo(true);
@@ -631,20 +577,8 @@ export default function AdminLayananPage() {
             Tambah Layanan
           </button>
           <button
-            onClick={handleSync}
-            disabled={syncing || syncingCeirgo}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white gradient-brand rounded-lg hover:opacity-90 transition-opacity disabled:opacity-50"
-          >
-            {syncing ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <CloudDownload size={15} />
-            )}
-            {syncing ? "Sync CEIRID..." : "Sync CEIRID"}
-          </button>
-          <button
             onClick={handleSyncCeirgo}
-            disabled={syncing || syncingCeirgo}
+            disabled={syncingCeirgo}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors disabled:opacity-50"
           >
             {syncingCeirgo ? (
@@ -661,16 +595,16 @@ export default function AdminLayananPage() {
         <span>Total: <strong className="text-foreground">{totalServices}</strong> layanan</span>
         <span>Aktif: <strong className="text-emerald-600 dark:text-emerald-400">{activeCount}</strong></span>
         <span>Nonaktif: <strong className="text-red-500">{inactiveCount}</strong></span>
-        {lastSyncedInfo && (
+        {lastSyncedInfo && !syncingCeirgo && (
           <span className="ml-auto text-xs">
             <RefreshCw size={12} className="inline mr-1" />
             Terakhir sync: {lastSyncedInfo}
           </span>
         )}
-        {syncing && (
+        {syncingCeirgo && (
           <span className="ml-auto text-xs text-brand-primary">
             <Loader2 size={12} className="inline mr-1 animate-spin" />
-            Sedang menyinkronkan...
+            Sedang menyinkronkan CeirGO...
           </span>
         )}
       </div>
@@ -771,7 +705,7 @@ export default function AdminLayananPage() {
                   <td colSpan={11} className="py-12 text-center">
                     <CloudDownload size={32} className="mx-auto text-muted-foreground mb-3 opacity-40" />
                     <p className="text-sm text-muted-foreground mb-1">Belum ada layanan di database</p>
-                    <p className="text-xs text-muted-foreground">Klik &quot;Sync Layanan&quot; untuk mengimpor layanan dari API seller</p>
+                    <p className="text-xs text-muted-foreground">Klik &quot;Sync CeirGO&quot; untuk mengimpor layanan dari API CeirGO</p>
                   </td>
                 </tr>
               ) : (
@@ -815,12 +749,10 @@ export default function AdminLayananPage() {
                                 className={`inline-flex px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide shrink-0 ${
                                   service.api_provider === "ceirgo"
                                     ? "bg-teal-500/15 text-teal-700 dark:text-teal-300"
-                                    : service.api_provider === "ceir"
-                                    ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
                                     : "bg-muted text-muted-foreground"
                                 }`}
                               >
-                                {service.api_provider === "ceir" ? "CEIRID" : service.api_provider}
+                                {service.api_provider}
                               </span>
                             )}
                           </div>

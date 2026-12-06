@@ -197,15 +197,15 @@ export default function AdminPengaturanPage() {
             <h2 className="text-sm font-semibold text-foreground">Notifikasi &amp; Alert Telegram</h2>
           </div>
           <p className="text-xs text-muted-foreground mt-1">
-            Atur batas peringatan otomatis saldo provider CEIRID &amp; CeirGO ke bot Telegram admin
+            Atur batas peringatan otomatis saldo provider CeirGO ke bot Telegram admin
           </p>
         </div>
         <div className="px-6 py-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-foreground">Minimal Saldo CEIR (CEIRID &amp; CeirGO)</p>
+              <p className="text-sm font-medium text-foreground">Minimal Saldo CeirGO</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Bot Telegram mengirim peringatan jika sisa saldo CEIRID atau CeirGO di bawah nominal ini (maks 1x per 2 jam per platform). Isi <strong>0</strong> untuk menonaktifkan.
+                Bot Telegram mengirim peringatan jika sisa saldo CeirGO di bawah nominal ini (maks 1x per 2 jam). Isi <strong>0</strong> untuk menonaktifkan.
               </p>
             </div>
             <div className="relative w-full sm:w-48 shrink-0">

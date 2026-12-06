@@ -15,7 +15,6 @@ use crate::AppState;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/gopay", post(gopay))
-        .route("/ceir", post(ceir))
         .route("/ceirgo", post(ceirgo))
         .route("/telegram", post(telegram_webhook))
 }
@@ -166,169 +165,6 @@ async fn gopay(
     }
 
     Ok(Json(json!({ "received": true })))
-}
-
-// ── CEIR Webhook ───────────────────────────────────────────────────────
-
-async fn ceir(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> AppResult<Json<serde_json::Value>> {
-    let payload = String::from_utf8_lossy(&body);
-
-    // Verify HMAC
-    let signature = headers.get("x-ceirid-hmac-signature")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-    if !verify_hmac_sha256(state.config.ceirid_webhook_secret.as_bytes(), &body, signature) {
-        tracing::error!("CEIR webhook: invalid HMAC signature");
-        return Err(AppError::Unauthorized);
-    }
-
-    let data: serde_json::Value = serde_json::from_str(&payload)
-        .map_err(|_| AppError::BadRequest("Invalid JSON".into()))?;
-
-    let event = data.get("event").and_then(|v| v.as_str()).unwrap_or("");
-    let webhook_data = data.get("data");
-
-    tracing::info!("CEIR webhook: event={}", event);
-
-    if event != "roamer_order_status_changed" {
-        return Ok(Json(json!({ "ok": true })));
-    }
-
-    let d = match webhook_data {
-        Some(d) => d,
-        None => return Err(AppError::BadRequest("Missing data".into())),
-    };
-
-    let order_id_val = d.get("order_id");
-    let numeric_id_str = d
-        .get("numeric_id")
-        .map(|v| v.to_string().trim_matches('"').to_string())
-        .unwrap_or_default();
-    let status_val = d.get("status").and_then(|v| v.as_str()).unwrap_or("");
-
-    if order_id_val.is_none() || status_val.is_empty() {
-        return Err(AppError::BadRequest("Missing order_id or status".into()));
-    }
-
-    // Test webhook
-    let order_id_str = order_id_val.map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
-    if order_id_str == "0" || order_id_str == "CEIRID-MR-0" || numeric_id_str == "0" {
-        return Ok(Json(json!({ "ok": true, "message": "Test acknowledged" })));
-    }
-
-    let status_map = |s: &str| -> &str {
-        match s {
-            "pending" => "PENDING",
-            "processing" => "PROCESSING",
-            "success" => "SUCCESS",
-            "failed" => "FAILED",
-            _ => "PROCESSING",
-        }
-    };
-
-    fn note_for_status(s: &str) -> &'static str {
-        match s {
-            "pending" => "Menunggu proses...",
-            "processing" => "Pesanan sedang diproses...",
-            "success" => "Layanan Server berhasil",
-            "failed" => "Layanan Server gagal. Hubungi admin untuk pemeriksaan refund.",
-            _ => "Processing...",
-        }
-    }
-
-    let db_status = status_map(status_val);
-    let admin_note = d.get("admin_note").and_then(|v| v.as_str()).unwrap_or("");
-    let status_note = if !admin_note.is_empty() {
-        admin_note.to_string()
-    } else {
-        note_for_status(status_val).to_string()
-    };
-
-    // Find order by ceir_order_id (exact, suffix, or numeric_id)
-    let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT order_id, status FROM orders WHERE ceir_order_id = $1 OR ceir_order_id LIKE $2 OR ($3 != '' AND (ceir_order_id = $3 OR ceir_order_id LIKE $4)) LIMIT 1"
-    )
-    .bind(&order_id_str)
-    .bind(format!("%-{}", order_id_str))
-    .bind(&numeric_id_str)
-    .bind(format!("%-{}", numeric_id_str))
-    .fetch_optional(&state.db)
-    .await?;
-
-    let (local_order_id, current_status) = match existing {
-        Some(e) => e,
-        None => {
-            tracing::warn!("CEIR webhook: order not found for ceir_order_id={}", order_id_str);
-            return Ok(Json(json!({ "ok": true, "message": "Order not found but acknowledged" })));
-        }
-    };
-
-    // Skip if already final (§5 rule 7: never downgrade terminal status)
-    if current_status == "SUCCESS" || current_status == "FAILED" {
-        return Ok(Json(json!({ "ok": true, "message": "Already processed" })));
-    }
-
-    let admin_note_opt = if admin_note.is_empty() { None } else { Some(admin_note) };
-
-    // Build result data from webhook payload (§5)
-    let results = json!({
-        "ceir_order_id": order_id_str,
-        "numeric_id": d.get("numeric_id"),
-        "service_id": d.get("service_id"),
-        "imei": d.get("imei"),
-        "status": status_val,
-        "admin_note": d.get("admin_note"),
-        "result": d.get("result"),
-        "charged_amount": d.get("charged_amount"),
-        "refunded_amount": d.get("refunded_amount"),
-    });
-
-    let completed = if status_val == "success" { "NOW()" } else { "NULL" };
-
-    sqlx::query(&format!(
-        "UPDATE orders SET status = $1, status_note = $2, admin_note = COALESCE($3, admin_note), results = ($4::text)::jsonb, completed_at = {} WHERE order_id = $5",
-        completed
-    ))
-    .bind(db_status)
-    .bind(&status_note)
-    .bind(admin_note_opt)
-    .bind(serde_json::to_string(&results).unwrap_or_default())
-    .bind(&local_order_id)
-    .execute(&state.db)
-    .await?;
-
-    if db_status == "SUCCESS" {
-        let _ = crate::services::order_processor::apply_warranty_on_success(&state.db, &local_order_id).await;
-    }
-
-    tracing::info!("CEIR webhook: order {} updated to {} — {}", local_order_id, db_status, status_note);
-
-    let refunded = if db_status == "FAILED" {
-        match crate::services::wallet_service::refund_order_if_needed(
-            &state,
-            &local_order_id,
-            Some(&status_note),
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::error!("CEIR webhook: auto-refund failed for order {}: {}", local_order_id, e);
-                false
-            }
-        }
-    } else {
-        false
-    };
-
-    state.broadcast_order_by_id(&local_order_id, refunded).await;
-
-    Ok(Json(json!({ "ok": true })))
 }
 
 // ── CeirGO Webhook ─────────────────────────────────────────────────────
@@ -937,25 +773,13 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
             .await
             .unwrap_or((0,));
 
-            let ceir_bal_text = match state.ceirid.get_balance().await {
-                Ok(b) => b
-                    .get("data")
-                    .and_then(|d| d.get("credit"))
-                    .and_then(|v| v.as_f64())
-                    .or_else(|| b.get("credit").and_then(|v| v.as_f64()))
-                    .map(format_price)
-                    .unwrap_or_else(|| "-".into()),
-                Err(_) => "Gagal fetch".into(),
-            };
-
-            let ceirgo_line = if state.ceirgo.is_configured() {
-                let txt = match state.ceirgo.get_balance().await {
+            let ceirgo_bal_text = if state.ceirgo.is_configured() {
+                match state.ceirgo.get_balance().await {
                     Ok(b) => format_price(b.balance),
                     Err(_) => "Gagal fetch".into(),
-                };
-                format!("\n⚡ Saldo CeirGO: <b>{}</b>", txt)
+                }
             } else {
-                String::new()
+                "Belum dikonfigurasi".into()
             };
 
             let reply = format!(
@@ -967,7 +791,7 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
                  ⏳ Order Manual Aktif: <b>{}</b>\n\n\
                  💳 Top Up Lunas Hari Ini: <b>{}</b>\n\
                  🏦 Total Saldo User: <b>{}</b>\n\
-                 🔌 Saldo CEIRID: <b>{}</b>{}",
+                 ⚡ Saldo CeirGO: <b>{}</b>",
                 format_price(total_rev),
                 format_price(total_seller),
                 format_price(net_rev),
@@ -977,8 +801,7 @@ async fn handle_telegram_command(state: &Arc<AppState>, chat_id: i64, raw_text: 
                 manual_pending,
                 format_rupiah_i64(topup_today),
                 format_rupiah_i64(total_user_bal),
-                ceir_bal_text,
-                ceirgo_line,
+                ceirgo_bal_text,
             );
             let _ = state.telegram.send_message_to(chat_id, &reply, None).await;
         }

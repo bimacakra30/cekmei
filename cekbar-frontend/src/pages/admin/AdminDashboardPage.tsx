@@ -22,7 +22,6 @@ type Stats = {
   activeUsers: number;
   ordersToday: number;
   pendingOrders: number;
-  ceirBalance: number | null;
   ceirgoBalance?: number | null;
   ceirgoConfigured?: boolean;
   totalUserBalance?: number;
@@ -172,7 +171,7 @@ export default function AdminDashboardPage() {
   const [stats, setStats] = useState<Stats>({
     totalRevenue: 0, totalSeller: 0, netRevenue: 0,
     totalOrders: 0, totalSuccess: 0, totalFailed: 0, activeUsers: 0,
-    ordersToday: 0, pendingOrders: 0, ceirBalance: null,
+    ordersToday: 0, pendingOrders: 0, ceirgoBalance: null,
   });
   const [dailyRevenue, setDailyRevenue] = useState<DailyRevenue[]>([]);
   const [statusChart, setStatusChart]   = useState<StatusChart[]>([]);
@@ -282,7 +281,7 @@ export default function AdminDashboardPage() {
         </div>
       ) : (
         <>
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${stats.ceirgoBalance != null ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-4`}>
+          <div className={`grid grid-cols-1 sm:grid-cols-2 ${stats.ceirgoBalance != null ? "lg:grid-cols-4" : "lg:grid-cols-3"} gap-4`}>
             <RevenueCard
               label={`Pendapatan Kotor · ${rangeLabel}`}
               value={stats.totalRevenue}
@@ -301,14 +300,6 @@ export default function AdminDashboardPage() {
               icon={TrendingUp}
               gradient="bg-gradient-to-br from-emerald-700 to-emerald-800"
             />
-            {stats.ceirBalance !== null && (
-              <RevenueCard
-                label="Saldo CEIRID"
-                value={stats.ceirBalance}
-                icon={CreditCard}
-                gradient="bg-gradient-to-br from-sky-700 to-sky-800"
-              />
-            )}
             {stats.ceirgoBalance != null && (
               <RevenueCard
                 label="Saldo CeirGO"

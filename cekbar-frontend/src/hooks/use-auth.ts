@@ -10,7 +10,7 @@ export type AuthUser = {
 };
 
 type ResellerInfo = {
-  ceirBalance: number | null;
+  ceirgoBalance?: number | null;
   activeUsers: number;
 };
 

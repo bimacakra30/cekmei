@@ -70,7 +70,7 @@ async fn create(
 
     // Fetch service
     let service: Option<ServiceRow> = sqlx::query_as(
-        "SELECT service_id, service_name, category, sell_price::text as sell_price, reseller_price::text as reseller_price, buy_price::text as buy_price, warranty_days, max_qty, is_active, api_provider, api_type FROM services WHERE service_id = $1 LIMIT 1"
+        "SELECT service_id, service_name, category, sell_price::text as sell_price, reseller_price::text as reseller_price, warranty_days, max_qty, is_active, api_provider, api_type FROM services WHERE service_id = $1 LIMIT 1"
     )
     .bind(&body.service_id)
     .fetch_optional(&state.db)
@@ -105,7 +105,6 @@ async fn create(
         .as_deref()
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|&v| v > 0.0);
-    let buy_price: f64 = service.buy_price.parse().unwrap_or(0.0);
 
     // Cross-check caller role from DB for accurate tier pricing
     let db_role: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = $1 LIMIT 1")
@@ -135,28 +134,11 @@ async fn create(
         ));
     }
 
-    // CeirGO balance check
-    if service.api_provider == "ceirgo" {
-        if !state.ceirgo.is_configured() {
-            return Err(AppError::BadRequest(
-                "Layanan CeirGO sedang tidak tersedia untuk saat ini. Silakan hubungi admin.".into(),
-            ));
-        }
-        let total_buy = imei_count * buy_price;
-        match state.ceirgo.get_balance().await {
-            Ok(bal) => {
-                if bal.balance < total_buy {
-                    return Err(AppError::BadRequest(
-                        "Layanan sedang tidak tersedia untuk saat ini. Silakan hubungi admin.".into(),
-                    ));
-                }
-            }
-            Err(_) => {
-                return Err(AppError::BadRequest(
-                    "Tidak dapat memverifikasi ketersediaan layanan. Silakan coba beberapa saat lagi.".into(),
-                ));
-            }
-        }
+    // Ensure CeirGO API key is configured (in-memory check only — no pre-order HTTP balance call)
+    if service.api_provider == "ceirgo" && !state.ceirgo.is_configured() {
+        return Err(AppError::BadRequest(
+            "Layanan CeirGO sedang tidak tersedia untuk saat ini. Silakan hubungi admin.".into(),
+        ));
     }
 
     let order_id = crate::utils::id_generator::generate_order_id();
@@ -218,12 +200,16 @@ async fn create(
         let mut refunded = false;
         let mut process_err: Option<String> = None;
 
-        // Run inside a detached task so closing/refreshing the browser cannot abort CeirGO mid-call
-        let proc_handle = crate::services::order_processor::spawn_process_order_after_payment(
+        // Run inside a detached task so closing/refreshing the browser cannot abort CeirGO mid-call.
+        // Wait up to 3s for fast/instant services; slower services return PROCESSING immediately
+        // and push the finished result to the client via SSE when the background task finishes.
+        let mut proc_handle = crate::services::order_processor::spawn_process_order_after_payment(
             state.clone(),
             order_id.clone(),
         );
-        if let Ok(Err(msg)) = proc_handle.await {
+        if let Ok(Ok(Err(msg))) =
+            tokio::time::timeout(Duration::from_secs(3), &mut proc_handle).await
+        {
             process_err = Some(msg);
         }
 
@@ -702,7 +688,6 @@ struct ServiceRow {
     category: Option<String>,
     sell_price: String,
     reseller_price: Option<String>,
-    buy_price: String,
     warranty_days: i32,
     max_qty: String,
     is_active: bool,

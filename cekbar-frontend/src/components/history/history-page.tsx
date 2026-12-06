@@ -208,6 +208,18 @@ function DetailModal({
             <CeirResultRenderer results={currentOrder.results as CeirResultsData} />
           )}
 
+          {!isRoamer && !hasCeirResults && (currentOrder.status === "PROCESSING" || currentOrder.status === "PENDING") && (
+            <div className="flex items-start gap-3 p-4 rounded-xl bg-blue-500/5 border border-blue-500/20">
+              <Loader2 size={18} className="text-blue-500 animate-spin shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="text-sm font-semibold text-foreground">Sedang memproses pengecekan IMEI...</p>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Hasil akan muncul otomatis di layar ini begitu server selesai (biasanya 2–15 detik), tanpa perlu refresh.
+                </p>
+              </div>
+            </div>
+          )}
+
           {statusMap && (
             <StatusCatatan result={statusMap} />
           )}

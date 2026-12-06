@@ -151,7 +151,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
         }
         setImeiText("");
 
-        if (order.status === "SUCCESS" && categorySlug === "cek-imei") {
+        if ((order.status === "SUCCESS" || order.status === "PROCESSING") && categorySlug === "cek-imei") {
           navigate(`/riwayat/pesanan-ceir?open=${order.orderId}`);
           return;
         }

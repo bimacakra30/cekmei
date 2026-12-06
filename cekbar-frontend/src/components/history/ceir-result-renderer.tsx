@@ -44,7 +44,7 @@ export function CeirResultRenderer({ results }: { results: CeirResults }) {
   }
 
   if (results.provider === "ceirgo") {
-    return <CeirgoResult result={result} referenceId={results.reference_id} />;
+    return <CeirgoResult result={result} />;
   }
 
   switch (serviceId) {
@@ -359,7 +359,7 @@ function BeaCukaiResult({
   );
 }
 
-function CeirgoResult({ result, referenceId }: { result: unknown; referenceId?: string | null }) {
+function CeirgoResult({ result }: { result: unknown }) {
   const unwrapped = unwrapCeirgoResult(result);
 
   // 1. Status map: { REGISTERED: ["..."], ROAMER: ["..."], UNKNOWN: ["..."] }
@@ -434,9 +434,6 @@ function CeirgoResult({ result, referenceId }: { result: unknown; referenceId?: 
             </div>
           );
         })}
-        {referenceId && (
-          <p className="text-[10px] font-mono text-muted-foreground">Ref: {referenceId}</p>
-        )}
       </div>
     );
   }

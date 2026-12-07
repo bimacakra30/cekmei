@@ -1,0 +1,58 @@
+services:
+  cekbar-api:
+    image: ghcr.io/bimacakra30/cekbar-api:latest
+    container_name: cekbar-api
+    restart: unless-stopped
+    env_file:
+      - ./cekbar-api/.env
+    expose:
+      - "8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cekbar-net
+
+  cekbar-frontend:
+    image: ghcr.io/bimacakra30/cekbar-frontend:latest
+    container_name: cekbar-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - cekbar-api
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cekbar-net
+
+  # Opsional: aktifkan dengan `--profile tunnel` jika ingin cloudflared berjalan via Docker.
+  # Set CLOUDFLARE_TUNNEL_TOKEN di file .env sebelah docker-compose.prod.yml, lalu arahkan
+  # Public Hostname Cloudflare Tunnel ke http://cekbar-frontend:3000
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cekbar-cloudflared
+    restart: unless-stopped
+    profiles:
+      - tunnel
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - cekbar-frontend
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    networks:
+      - cekbar-net
+
+networks:
+  cekbar-net:
+    driver: bridge

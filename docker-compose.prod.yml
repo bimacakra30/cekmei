@@ -1,6 +1,6 @@
 services:
   cekbar-api:
-    image: ghcr.io/bimacakra30/cekbar-api:latest
+    image: bimacakra30/cekbar-api:latest
     container_name: cekbar-api
     restart: unless-stopped
     env_file:
@@ -16,7 +16,7 @@ services:
       - cekbar-net
 
   cekbar-frontend:
-    image: ghcr.io/bimacakra30/cekbar-frontend:latest
+    image: bimacakra30/cekbar-frontend:latest
     container_name: cekbar-frontend
     restart: unless-stopped
     ports:

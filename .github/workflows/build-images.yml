@@ -1,12 +1,7 @@
 name: Build and Publish Cekbar Images
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "cekbar-api/**"
-      - "cekbar-frontend/**"
-      - ".github/workflows/build-images.yml"
+  # Aktifkan kembali trigger push setelah billing lock GitHub dibuka
   workflow_dispatch:
 
 concurrency:

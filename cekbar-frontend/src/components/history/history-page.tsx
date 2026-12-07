@@ -51,7 +51,8 @@ function DetailModal({
 }) {
   const currentOrder = order;
   const isRoamer = currentOrder.roamerMonths !== null;
-  const isPolling = isRoamer && (currentOrder.status === "PENDING" || currentOrder.status === "PROCESSING");
+  const canPollRemote = isRoamer || Boolean(currentOrder.ceirOrderId);
+  const isPolling = canPollRemote && (currentOrder.status === "PENDING" || currentOrder.status === "PROCESSING");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [exporting, setExporting] = useState<"download" | "share" | null>(null);
 
@@ -103,19 +104,24 @@ function DetailModal({
         const res = await fetch(`/api/orders/${currentOrder.orderId}/refresh-status`);
         if (!res.ok) return;
         const data = await res.json();
-        onOrderPatch(currentOrder.orderId, {
+        const patch: Partial<HistoryOrder> = {
           status: data.status ?? currentOrder.status,
           statusNote: data.statusNote ?? currentOrder.statusNote,
-        });
+        };
+        if (data.results !== undefined && data.results !== null) {
+          patch.results = data.results;
+        }
+        onOrderPatch(currentOrder.orderId, patch);
         if (data.final && pollRef.current) {
           clearInterval(pollRef.current);
           pollRef.current = null;
         }
       } catch { }
     };
-    pollRef.current = setInterval(poll, 15_000);
+    const intervalMs = isRoamer ? 15_000 : 8_000;
+    pollRef.current = setInterval(poll, intervalMs);
     return () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; } };
-  }, [isPolling, currentOrder.orderId, currentOrder.status, currentOrder.statusNote, onOrderPatch]);
+  }, [isPolling, isRoamer, currentOrder.orderId, currentOrder.status, currentOrder.statusNote, onOrderPatch]);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -173,7 +179,7 @@ function DetailModal({
             </p>
             {currentOrder.imeiList.map((imei, i) => (
               <p key={i} className="text-sm font-mono text-foreground">
-                IMEI: {imei}
+                {/^\d{15}$/.test(imei.trim()) ? "IMEI" : "SN"}: {imei}
               </p>
             ))}
           </div>
@@ -212,7 +218,7 @@ function DetailModal({
             <div className="flex items-start gap-3 p-4 rounded-xl bg-blue-500/5 border border-blue-500/20">
               <Loader2 size={18} className="text-blue-500 animate-spin shrink-0 mt-0.5" />
               <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-foreground">Sedang memproses pengecekan IMEI...</p>
+                <p className="text-sm font-semibold text-foreground">Sedang memproses pengecekan perangkat...</p>
                 <p className="text-xs text-muted-foreground leading-relaxed">
                   Hasil akan muncul otomatis di layar ini begitu server selesai (biasanya 2–15 detik), tanpa perlu refresh.
                 </p>

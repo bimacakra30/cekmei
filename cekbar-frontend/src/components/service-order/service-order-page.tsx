@@ -15,7 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { parseIMEIList, formatRupiah } from "@/lib/utils";
+import { parseIdentifierList, formatRupiah } from "@/lib/utils";
 import { placeOrder } from "@/lib/services";
 import { ImeiInput } from "./imei-input";
 import type { Service, Order } from "@/types";
@@ -100,7 +100,8 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
     return () => { document.body.style.overflow = ""; };
   }, [showTnC, showUnblockInfo]);
 
-  const { valid: validImeis, invalid: invalidImeis } = parseIMEIList(imeiText);
+  const allowSerialNumber = Boolean(service?.allowSerialNumber);
+  const { valid: validImeis, invalid: invalidImeis } = parseIdentifierList(imeiText, allowSerialNumber);
   const totalPrice = validImeis.length * (service?.pricePerUnit ?? 0);
   const userBalance = user?.balance ?? 0;
   const hasEnoughBalance = totalPrice > 0 ? userBalance >= totalPrice : userBalance > 0;
@@ -151,8 +152,11 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
         }
         setImeiText("");
 
-        if ((order.status === "SUCCESS" || order.status === "PROCESSING") && categorySlug === "cek-imei") {
-          navigate(`/riwayat/pesanan-ceir?open=${order.orderId}`);
+        if (
+          (order.status === "SUCCESS" || order.status === "PROCESSING") &&
+          (categorySlug === "cek-imei" || categorySlug === "gsm-service")
+        ) {
+          navigate(`${getOrderHistoryPath(categorySlug, service.name)}?open=${order.orderId}`);
           return;
         }
 
@@ -190,7 +194,9 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
           {categoryLabel} · Order baru
         </p>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight leading-tight">
-          Pilih layanan, masukkan IMEI
+          {allowSerialNumber
+            ? "Pilih layanan, masukkan IMEI / Serial Number"
+            : "Pilih layanan, masukkan IMEI"}
         </h1>
 
         {service.bannerInfo && (
@@ -269,7 +275,9 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
           </section>
 
           <section>
-            <h2 className="text-sm font-semibold text-foreground mb-3">Daftar IMEI</h2>
+            <h2 className="text-sm font-semibold text-foreground mb-3">
+              {allowSerialNumber ? "Daftar IMEI / Serial Number" : "Daftar IMEI"}
+            </h2>
 
             <div className="bg-card rounded-xl border border-border p-5">
               <ImeiInput
@@ -277,6 +285,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                 onChange={handleImeiChange}
                 label={service.inputLabel}
                 disabled={isSubmitting}
+                allowSerialNumber={allowSerialNumber}
               />
             </div>
           </section>
@@ -334,7 +343,7 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
               <div className="px-5 py-4 space-y-2.5">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-muted-foreground">
-                    Harga per IMEI
+                    {allowSerialNumber ? "Harga per IMEI / SN" : "Harga per IMEI"}
                     {service.isResellerPrice && (
                       <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-400">
                         Reseller
@@ -351,7 +360,9 @@ export function ServiceOrderPage({ services, categorySlug, categoryLabel }: Serv
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">IMEI valid</span>
+                  <span className="text-muted-foreground">
+                    {allowSerialNumber ? "IMEI / SN valid" : "IMEI valid"}
+                  </span>
                   <span className="text-foreground font-semibold tabular-nums">{validImeis.length}</span>
                 </div>
                 {invalidImeis.length > 0 && (

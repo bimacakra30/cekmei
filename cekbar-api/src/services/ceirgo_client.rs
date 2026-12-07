@@ -26,7 +26,7 @@ pub struct CeirgoFlatService {
     pub api_service_id: String,   // raw CeirGO service code
     pub service_name: String,
     pub group_name: String,
-    pub default_category: String, // cek-imei | unblock-imei
+    pub default_category: String, // cek-imei | unblock-imei | gsm-service
     pub buy_price: f64,
     pub time_info: String,
     pub info: String,
@@ -34,6 +34,9 @@ pub struct CeirgoFlatService {
     pub max_qty: String,
     pub allow_bulk: bool,
     pub api_type: String,         // ceirgo_imeis | ceirgo_imei | ceirgo
+    pub custom_field_name: String,
+    pub custom_field_regex: String,
+    pub custom_field_maxlen: String,
 }
 
 impl CeirgoClient {
@@ -385,6 +388,45 @@ pub fn flatten_services(items: &[serde_json::Value]) -> Vec<CeirgoFlatService> {
             ("ceirgo_imeis".to_string(), cap > 1, cap.to_string())
         };
 
+        let service_type_code = svc
+            .get("service_type")
+            .and_then(|st| st.get("code"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        let item_schema = input_props
+            .and_then(|props| {
+                props
+                    .get("imeis")
+                    .and_then(|imeis| imeis.get("items"))
+                    .or_else(|| props.get("imei"))
+            });
+        let item_pattern = item_schema
+            .and_then(|s| s.get("pattern"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let item_title = item_schema
+            .and_then(|s| s.get("title"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let accepts_sn = item_title.contains("sn")
+            || item_title.contains("serial")
+            || (!item_pattern.is_empty()
+                && item_pattern != "^[0-9]{15}$"
+                && item_pattern != r"^\d{15}$");
+
+        let (custom_field_name, custom_field_regex, custom_field_maxlen) = if accepts_sn {
+            (
+                "IMEI / Serial Number".to_string(),
+                "^[A-Za-z0-9]{8,18}$".to_string(),
+                "18".to_string(),
+            )
+        } else {
+            ("IMEI".to_string(), r"^\d{15}$".to_string(), "15".to_string())
+        };
+
         let lower = format!("{} {}", code.to_lowercase(), name.to_lowercase());
         let is_unblock = (lower.contains("roamer") || lower.contains("unblock"))
             && !lower.contains("cek")
@@ -392,9 +434,18 @@ pub fn flatten_services(items: &[serde_json::Value]) -> Vec<CeirgoFlatService> {
             && !lower.contains("valid")
             && !lower.contains("history")
             && !lower.contains("status");
+        let is_gsm = processing_type == "dhru"
+            || service_type_code.starts_with("dhru_")
+            || lower.contains("carrier")
+            || lower.contains("simlock")
+            || lower.contains("icloud")
+            || lower.contains("apple")
+            || lower.contains("iphone");
 
         let default_category = if is_unblock {
             "unblock-imei".to_string()
+        } else if is_gsm {
+            "gsm-service".to_string()
         } else {
             "cek-imei".to_string()
         };
@@ -408,7 +459,7 @@ pub fn flatten_services(items: &[serde_json::Value]) -> Vec<CeirgoFlatService> {
         let open_time = svc.get("open_time").and_then(|v| v.as_str());
         let close_time = svc.get("close_time").and_then(|v| v.as_str());
         let time_info = match (processing_type.as_str(), open_time, close_time) {
-            ("automatic", _, _) => "Instan".to_string(),
+            ("automatic" | "dhru", _, _) => "Instan".to_string(),
             (_, Some(open), Some(close)) => format!("Proses server ({} - {})", open, close),
             _ => "Proses server".to_string(),
         };
@@ -426,6 +477,9 @@ pub fn flatten_services(items: &[serde_json::Value]) -> Vec<CeirgoFlatService> {
             max_qty,
             allow_bulk,
             api_type,
+            custom_field_name,
+            custom_field_regex,
+            custom_field_maxlen,
         });
     }
 
@@ -503,17 +557,49 @@ mod tests {
                 "rule": { "unit_price": 50000, "min_items": 1, "max_items": 1 },
                 "service_type": { "input_schema": { "properties": { "imei": { "type": "string" } } } }
             }),
+            json!({
+                "code": "iphossy",
+                "name": "iPHONE CARRIER",
+                "processing_type": "dhru",
+                "rule": { "unit_price": 3000, "min_items": 1, "max_items": 10 },
+                "service_type": {
+                    "code": "dhru_sickw_103",
+                    "input_schema": {
+                        "properties": {
+                            "imeis": {
+                                "type": "array",
+                                "title": "IMEI or SN",
+                                "items": {
+                                    "type": "string",
+                                    "title": "IMEI or SN",
+                                    "minLength": 8,
+                                    "maxLength": 18,
+                                    "pattern": "^[A-Za-z0-9][A-Za-z0-9 _./:@+-]{7,17}$"
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
         ];
         let flat = flatten_services(&sample);
-        assert_eq!(flat.len(), 2);
+        assert_eq!(flat.len(), 3);
         assert_eq!(flat[0].service_id, "ceirgo-cek_imei_beacukai");
         assert_eq!(flat[0].api_type, "ceirgo_imeis");
         assert_eq!(flat[0].default_category, "cek-imei");
+        assert_eq!(flat[0].custom_field_regex, r"^\d{15}$");
         assert!(flat[0].allow_bulk);
 
         assert_eq!(flat[1].service_id, "ceirgo-add_roamer_1m");
         assert_eq!(flat[1].api_type, "ceirgo_imei");
         assert_eq!(flat[1].default_category, "unblock-imei");
         assert!(!flat[1].allow_bulk);
+
+        assert_eq!(flat[2].service_id, "ceirgo-iphossy");
+        assert_eq!(flat[2].api_type, "ceirgo_imeis");
+        assert_eq!(flat[2].default_category, "gsm-service");
+        assert_eq!(flat[2].custom_field_name, "IMEI / Serial Number");
+        assert_eq!(flat[2].custom_field_regex, "^[A-Za-z0-9]{8,18}$");
+        assert_eq!(flat[2].custom_field_maxlen, "18");
     }
 }

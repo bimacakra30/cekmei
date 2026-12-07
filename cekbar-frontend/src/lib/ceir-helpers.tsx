@@ -38,6 +38,161 @@ export function isCeirResults(results: unknown): results is CeirResultsData {
   return "service_id" in results || ("provider" in results && (results as { provider?: unknown }).provider === "ceirgo");
 }
 
+export type DhruParsedField = {
+  key: string | null;
+  value: string;
+};
+
+export type DhruItemData = {
+  provider_order_id?: string | number | null;
+  identifier?: string | null;
+  imei?: string | null;
+  status?: string | null;
+  result?: unknown;
+  message?: string | null;
+};
+
+export type DhruValueTone = "emerald" | "red" | "amber" | "default";
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+    });
+}
+
+/**
+ * Safely parse DHRU / Sickw HTML/plain text result into clean Key/Value lines without DOM HTML injection.
+ */
+export function parseDhruResultText(raw: unknown): DhruParsedField[] {
+  if (raw === null || raw === undefined) return [];
+
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    const out: DhruParsedField[] = [];
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (v === null || v === undefined || v === "") continue;
+      if (k === "provider_order_id" || k === "raw") continue;
+      const valStr = typeof v === "object" ? JSON.stringify(v) : decodeHtmlEntities(String(v).replace(/<[^>]+>/g, " ")).trim();
+      if (!valStr) continue;
+      out.push({ key: k.replace(/_/g, " "), value: valStr });
+    }
+    return out;
+  }
+
+  const text = String(raw);
+  if (!text.trim()) return [];
+
+  const withNewlines = text
+    .replace(/\r\n/g, "\n")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<hr\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+
+  const decoded = decodeHtmlEntities(withNewlines);
+  const lines = decoded
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter((line) => line.length > 0 && !/^[-_=]{3,}$/.test(line));
+
+  const fields: DhruParsedField[] = [];
+  for (const line of lines) {
+    const colonIdx = line.indexOf(":");
+    if (colonIdx > 0 && colonIdx <= 48) {
+      const rawKey = line.slice(0, colonIdx).trim();
+      const rawVal = line.slice(colonIdx + 1).trim();
+      const looksLikeUrl = /^https?$/i.test(rawKey);
+      if (rawKey && !looksLikeUrl) {
+        fields.push({ key: rawKey, value: rawVal || "—" });
+        continue;
+      }
+    }
+    fields.push({ key: null, value: line });
+  }
+  return fields;
+}
+
+export function formatDhruPlainText(item: DhruItemData): string {
+  const id = String(item.identifier ?? item.imei ?? "").trim();
+  const fields = parseDhruResultText(item.result);
+  const lines: string[] = [];
+  if (id && !fields.some((f) => f.value.toUpperCase() === id.toUpperCase())) {
+    lines.push(`IMEI / SN: ${id}`);
+  }
+  for (const f of fields) {
+    lines.push(f.key ? `${f.key}: ${f.value}` : f.value);
+  }
+  if (lines.length === 0 && item.message) {
+    lines.push(String(item.message));
+  }
+  return lines.join("\n");
+}
+
+export function isDhruItems(value: unknown): value is DhruItemData[] {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  return value.every((x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+    const obj = x as Record<string, unknown>;
+    return (
+      "identifier" in obj ||
+      "provider_order_id" in obj ||
+      (typeof obj.result === "string" && ("status" in obj || "message" in obj))
+    );
+  });
+}
+
+export function getDhruValueTone(key: string | null, value: string): DhruValueTone {
+  const k = (key ?? "").toLowerCase();
+  const v = value.trim().toLowerCase();
+  if (!v || v === "—") return "default";
+
+  // SIM-Lock / Carrier Lock
+  if (k.includes("sim-lock") || k.includes("sim lock") || k.includes("simlock")) {
+    if (v.includes("unlocked")) return "emerald";
+    if (v.includes("locked")) return "red";
+  }
+
+  // Find My iPhone / iCloud Lock / Activation Lock
+  if (k.includes("icloud") || k.includes("find my") || k.includes("fmi") || k.includes("activation lock")) {
+    if (v === "off" || v.startsWith("off ") || v.includes("clean")) return "emerald";
+    if (v === "on" || v.startsWith("on ") || v.includes("lost") || v.includes("stolen") || v.includes("erased")) return "red";
+  }
+
+  // Blacklist / Lost / Stolen
+  if (k.includes("blacklist") || k.includes("lost") || k.includes("stolen")) {
+    if (v.includes("clean") || v === "no") return "emerald";
+    if (v.includes("blacklist") || v.includes("lost") || v.includes("stolen") || v === "yes") return "red";
+  }
+
+  // Demo / Loaner / Refurbished / Replaced flags
+  if (k.includes("demo") || k.includes("loaner") || k.includes("refurb") || k.includes("replace")) {
+    if (v === "no") return "emerald";
+    if (v === "yes") return "amber";
+  }
+
+  // Warranty / Coverage
+  if (k.includes("warranty") || k.includes("coverage")) {
+    if (v.includes("out of warranty") || v.includes("expired")) return "amber";
+    if (v.includes("active") || v.includes("limited warranty") || v.includes("applecare")) return "emerald";
+  }
+
+  if (v === "unlocked" || v === "clean") return "emerald";
+  if (v === "locked" || v === "blacklisted") return "red";
+  return "default";
+}
+
 export function unwrapCeirgoResult(result: unknown): unknown {
   if (result && typeof result === "object" && !Array.isArray(result)) {
     const obj = result as Record<string, unknown>;
@@ -76,6 +231,9 @@ export function extractStatusMap(results?: CeirResultsData | null): Record<strin
       code.includes("history");
 
     const unwrapped = unwrapCeirgoResult(results.result);
+    if (isDhruItems(unwrapped)) {
+      return null;
+    }
     if (isStatusMapData(unwrapped)) {
       return unwrapped;
     }

@@ -15,6 +15,7 @@ export type Service = {
   processTime?: string;
   bannerInfo?: string;
   inputLabel: string;
+  allowSerialNumber?: boolean;
   submitLabel: string;
   subtitle: string;
 };

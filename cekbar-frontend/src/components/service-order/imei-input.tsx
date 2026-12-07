@@ -24,9 +24,10 @@ type ImeiInputProps = {
   onChange: (value: string) => void;
   label: string;
   disabled?: boolean;
+  allowSerialNumber?: boolean;
 };
 
-export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
+export function ImeiInput({ value, onChange, disabled, allowSerialNumber = false }: ImeiInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewContainerRef = useRef<HTMLDivElement>(null);
@@ -55,11 +56,13 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
 
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      const filtered = e.target.value.replace(/[^\d\n]/g, "");
+      const filtered = allowSerialNumber
+        ? e.target.value.replace(/[^A-Za-z0-9\n]/g, "").toUpperCase()
+        : e.target.value.replace(/[^\d\n]/g, "");
       const limited = filtered.split("\n").slice(0, MAX_LINES).join("\n");
       onChange(limited);
     },
-    [onChange]
+    [onChange, allowSerialNumber]
   );
 
   useEffect(() => {
@@ -176,7 +179,9 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
     try {
       const text = await navigator.clipboard.readText();
       if (text.trim()) {
-        const filtered = text.replace(/[^\d\n]/g, "");
+        const filtered = allowSerialNumber
+          ? text.replace(/[^A-Za-z0-9\n]/g, "").toUpperCase()
+          : text.replace(/[^\d\n]/g, "");
         const combined = value ? value.trim() + "\n" + filtered.trim() : filtered.trim();
         const limited = combined.split("\n").slice(0, MAX_LINES).join("\n");
         onChange(limited);
@@ -188,12 +193,27 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
   const handleClear = () => onChange("");
 
   function lineStatus(line: string): "valid" | "invalid" | "empty" {
-    if (!line.trim()) return "empty";
-    return /^\d{15}$/.test(line.trim()) ? "valid" : "invalid";
+    const t = line.trim();
+    if (!t) return "empty";
+    if (allowSerialNumber) {
+      return /^[A-Za-z0-9]{8,18}$/.test(t) ? "valid" : "invalid";
+    }
+    return /^\d{15}$/.test(t) ? "valid" : "invalid";
+  }
+
+  function validLabel(line: string): string {
+    if (!allowSerialNumber) return "valid";
+    return /^\d{15}$/.test(line.trim()) ? "valid · IMEI" : "valid · SN";
   }
 
   function invalidDetail(line: string): string {
     const t = line.trim();
+    if (allowSerialNumber) {
+      if (t.length < 8) return `min. 8 karakter (${t.length}/8–18)`;
+      if (t.length > 18) return `maks. 18 karakter (${t.length}/18)`;
+      if (!/^[A-Za-z0-9]+$/.test(t)) return "huruf & angka saja";
+      return "format salah";
+    }
     if (t.length < 15) return `kurang ${15 - t.length} digit (${t.length}/15)`;
     if (t.length > 15) return `kelebihan ${t.length - 15} digit (${t.length}/15)`;
     if (!/^\d+$/.test(t)) return "hanya angka";
@@ -218,11 +238,21 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
         <div>
           <p className="text-sm text-muted-foreground">
-            Satu IMEI per baris, 15 digit (maks. {MAX_LINES} IMEI)
+            {allowSerialNumber
+              ? `Satu IMEI (15 digit) atau Serial Number Apple (8–18 karakter) per baris (maks. ${MAX_LINES})`
+              : `Satu IMEI per baris, 15 digit (maks. ${MAX_LINES} IMEI)`}
           </p>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            Info: <span className="font-semibold text-foreground">IMEI 1</span> = SIM Fisik ·{" "}
-            <span className="font-semibold text-foreground">IMEI 2</span> = eSIM
+            {allowSerialNumber ? (
+              <>
+                Cek Serial Number iPhone di <span className="font-semibold text-foreground">Pengaturan → Umum → Mengenai</span> atau dial <span className="font-semibold text-foreground">*#06#</span>
+              </>
+            ) : (
+              <>
+                Info: <span className="font-semibold text-foreground">IMEI 1</span> = SIM Fisik ·{" "}
+                <span className="font-semibold text-foreground">IMEI 2</span> = eSIM
+              </>
+            )}
           </p>
         </div>
         <div className="flex items-center flex-wrap gap-2 shrink-0">
@@ -278,7 +308,7 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                 </span>
                 {status === "valid" && (
                   <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium shrink-0">
-                    <Check size={12} /> valid
+                    <Check size={12} /> {validLabel(line)}
                   </span>
                 )}
                 {status === "invalid" && (
@@ -314,11 +344,15 @@ export function ImeiInput({ value, onChange, disabled }: ImeiInputProps) {
                      font-mono resize-none"
           placeholder={
             lines.length >= MAX_LINES
-              ? `Maks. ${MAX_LINES} IMEI tercapai`
-              : "Ketik IMEI 15 digit, tempel, atau klik Scan SS *#06#"
+              ? `Maks. ${MAX_LINES} ${allowSerialNumber ? "IMEI/SN" : "IMEI"} tercapai`
+              : allowSerialNumber
+                ? "Ketik IMEI 15 digit atau Serial Number Apple (contoh: F2LZN123ABCD)"
+                : "Ketik IMEI 15 digit, tempel, atau klik Scan SS *#06#"
           }
           readOnly={lines.length >= MAX_LINES}
-          inputMode="numeric"
+          inputMode={allowSerialNumber ? "text" : "numeric"}
+          autoCapitalize={allowSerialNumber ? "characters" : "off"}
+          spellCheck={false}
         />
       </div>
 

@@ -45,32 +45,12 @@ async fn create(
     }
 
     if body.imei_list.len() > 10 {
-        return Err(AppError::BadRequest("Maksimal 10 IMEI per order".into()));
+        return Err(AppError::BadRequest("Maksimal 10 item per order".into()));
     }
 
-    let imei_regex = regex_lite::Regex::new(r"^\d{15}$").unwrap();
-    let invalid: Vec<&String> = body.imei_list.iter().filter(|i| !imei_regex.is_match(i.trim())).collect();
-    if !invalid.is_empty() {
-        let preview: Vec<&str> = invalid.iter().take(3).map(|s| s.as_str()).collect();
-        return Err(AppError::BadRequest(format!(
-            "Format IMEI tidak valid (harus 15 digit angka): {}{}",
-            preview.join(", "),
-            if invalid.len() > 3 { "..." } else { "" }
-        )));
-    }
-
-    // Normalize & deduplicate IMEI list (per CEIRID API spec §7)
-    let mut unique_imeis: Vec<String> = Vec::new();
-    for raw in &body.imei_list {
-        let trimmed = raw.trim().to_string();
-        if !unique_imeis.contains(&trimmed) {
-            unique_imeis.push(trimmed);
-        }
-    }
-
-    // Fetch service
+    // Fetch service first so identifier validation follows service category & schema
     let service: Option<ServiceRow> = sqlx::query_as(
-        "SELECT service_id, service_name, category, sell_price::text as sell_price, reseller_price::text as reseller_price, warranty_days, max_qty, is_active, api_provider, api_type FROM services WHERE service_id = $1 LIMIT 1"
+        "SELECT service_id, service_name, category, sell_price::text as sell_price, reseller_price::text as reseller_price, warranty_days, max_qty, is_active, api_provider, api_type, COALESCE(custom_field_regex, '') as custom_field_regex FROM services WHERE service_id = $1 LIMIT 1"
     )
     .bind(&body.service_id)
     .fetch_optional(&state.db)
@@ -81,6 +61,9 @@ async fn create(
     if !service.is_active {
         return Err(AppError::BadRequest("Layanan sedang tidak tersedia".into()));
     }
+
+    let allow_sn = service_allows_serial_number(service.category.as_deref(), &service.custom_field_regex);
+    let unique_imeis = normalize_and_validate_identifiers(&body.imei_list, allow_sn)?;
 
     let max_imeis: usize = if service.api_provider == "ceirgo" {
         if service.api_type.as_deref() == Some("ceirgo_imei") {
@@ -95,8 +78,9 @@ async fn create(
     };
     if unique_imeis.len() > max_imeis {
         return Err(AppError::BadRequest(format!(
-            "Maksimal {} IMEI per order untuk layanan ini",
-            max_imeis
+            "Maksimal {} {} per order untuk layanan ini",
+            max_imeis,
+            if allow_sn { "IMEI/SN" } else { "IMEI" }
         )));
     }
 
@@ -162,7 +146,8 @@ async fn create(
             service.category.as_deref(),
             service.api_type.as_deref(),
         );
-        let desc: String = format!("{} · IMEI {}", order_id, unique_imeis.join(", "))
+        let id_label = if allow_sn { "IMEI/SN" } else { "IMEI" };
+        let desc: String = format!("{} · {} {}", order_id, id_label, unique_imeis.join(", "))
             .chars()
             .take(255)
             .collect();
@@ -693,6 +678,63 @@ struct ServiceRow {
     is_active: bool,
     api_provider: String,
     api_type: Option<String>,
+    custom_field_regex: String,
+}
+
+fn service_allows_serial_number(category: Option<&str>, custom_field_regex: &str) -> bool {
+    if category == Some("gsm-service") {
+        return true;
+    }
+    let rx = custom_field_regex.trim();
+    !rx.is_empty() && rx != r"^\d{15}$" && rx != "^[0-9]{15}$"
+}
+
+fn normalize_and_validate_identifiers(raw_list: &[String], allow_sn: bool) -> AppResult<Vec<String>> {
+    let rx = if allow_sn {
+        regex_lite::Regex::new(r"^[A-Za-z0-9]{8,18}$").unwrap()
+    } else {
+        regex_lite::Regex::new(r"^\d{15}$").unwrap()
+    };
+
+    let mut invalid: Vec<&str> = Vec::new();
+    let mut unique: Vec<String> = Vec::new();
+
+    for raw in raw_list {
+        let trimmed = raw.trim();
+        if !rx.is_match(trimmed) {
+            invalid.push(trimmed);
+            continue;
+        }
+        let normalized = if allow_sn {
+            trimmed.to_ascii_uppercase()
+        } else {
+            trimmed.to_string()
+        };
+        if !unique.contains(&normalized) {
+            unique.push(normalized);
+        }
+    }
+
+    if !invalid.is_empty() {
+        let preview: Vec<&str> = invalid.iter().take(3).copied().collect();
+        let hint = if allow_sn {
+            "Format IMEI/Serial Number tidak valid (harus 8–18 karakter alfanumerik / IMEI 15 digit)"
+        } else {
+            "Format IMEI tidak valid (harus 15 digit angka)"
+        };
+        return Err(AppError::BadRequest(format!(
+            "{}: {}{}",
+            hint,
+            preview.join(", "),
+            if invalid.len() > 3 { "..." } else { "" }
+        )));
+    }
+
+    if unique.is_empty() {
+        return Err(AppError::BadRequest("Daftar IMEI kosong".into()));
+    }
+
+    Ok(unique)
 }
 
 #[derive(sqlx::FromRow)]
@@ -755,4 +797,39 @@ struct RefreshRow {
     results: Option<String>,
     api_provider: Option<String>,
     api_type: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gsm_allows_imei_and_apple_sn_and_dedups() {
+        assert!(service_allows_serial_number(Some("gsm-service"), r"^\d{15}$"));
+        assert!(!service_allows_serial_number(Some("cek-imei"), r"^\d{15}$"));
+        assert!(service_allows_serial_number(Some("cek-imei"), "^[A-Za-z0-9]{8,18}$"));
+
+        let out = normalize_and_validate_identifiers(
+            &[
+                "354455407164704".into(),
+                " f2lzn123abcd ".into(),
+                "F2LZN123ABCD".into(),
+                "J4K9P2L8M1".into(),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(out, vec!["354455407164704", "F2LZN123ABCD", "J4K9P2L8M1"]);
+
+        // Reject too short or with illegal characters
+        assert!(normalize_and_validate_identifiers(&["SHORT1".into()], true).is_err());
+        assert!(normalize_and_validate_identifiers(&["F2LZN-1234!".into()], true).is_err());
+
+        // Strict IMEI mode still rejects Apple SN
+        assert!(normalize_and_validate_identifiers(&["F2LZN123ABCD".into()], false).is_err());
+        assert_eq!(
+            normalize_and_validate_identifiers(&["354455407164704".into()], false).unwrap(),
+            vec!["354455407164704"]
+        );
+    }
 }

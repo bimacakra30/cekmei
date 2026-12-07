@@ -47,13 +47,17 @@ const CATEGORY_CONFIG: Record<string, {
     label: "GSM Service",
     breadcrumb: "LAYANAN GSM",
     requiresAgreement: false,
-    bannerInfo: "Layanan GSM. Proses akan berjalan otomatis setelah pesanan dikonfirmasi.",
+    bannerInfo: "Layanan GSM. Mendukung IMEI (15 digit) maupun Serial Number Apple (8–18 karakter).",
   },
 };
 
 function dbServiceToService(dbSvc: DbService, categorySlug: string): Service {
   const config = CATEGORY_CONFIG[categorySlug];
   const isCeir = categorySlug === "cek-imei";
+  const rx = (dbSvc.custom_field_regex ?? "").trim();
+  const allowSerialNumber =
+    categorySlug === "gsm-service" ||
+    (rx.length > 0 && rx !== "^\\d{15}$" && rx !== "^[0-9]{15}$");
 
   return {
     id: dbSvc.service_id,
@@ -69,7 +73,8 @@ function dbServiceToService(dbSvc: DbService, categorySlug: string): Service {
     requiresAgreement: config?.requiresAgreement ?? false,
     processTime: dbSvc.time_info || undefined,
     bannerInfo: config?.bannerInfo,
-    inputLabel: dbSvc.custom_field_name || "Input IMEI Perangkat",
+    inputLabel: allowSerialNumber ? "Input IMEI / Serial Number Apple" : (dbSvc.custom_field_name || "Input IMEI Perangkat"),
+    allowSerialNumber,
     submitLabel: config?.requiresAgreement
       ? `Submit Pesanan`
       : `Cek Sekarang`,

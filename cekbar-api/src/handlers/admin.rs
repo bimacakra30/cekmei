@@ -1375,13 +1375,16 @@ async fn sync_ceirgo_services(
             "INSERT INTO services (service_id, service_name, group_name, category, buy_price, time_info, info, \
              min_qty, max_qty, custom_field_name, custom_field_regex, custom_field_maxlen, \
              allow_bulk, is_active, api_provider, api_service_id, api_type, last_synced_at) \
-             VALUES ($1, $2, $3, $4, ($5::float8)::numeric, $6, $7, $8, $9, 'IMEI', '^\\d{15}$', '15', $10, false, 'ceirgo', $11, $12, NOW()) \
+             VALUES ($1, $2, $3, $4, ($5::float8)::numeric, $6, $7, $8, $9, $10, $11, $12, $13, false, 'ceirgo', $14, $15, NOW()) \
              ON CONFLICT (service_id) DO UPDATE SET \
              service_name = EXCLUDED.service_name, \
              category = COALESCE(services.category, EXCLUDED.category), \
              buy_price = EXCLUDED.buy_price, time_info = EXCLUDED.time_info, \
              info = CASE WHEN COALESCE(services.info, '') = '' THEN EXCLUDED.info ELSE services.info END, \
              min_qty = EXCLUDED.min_qty, max_qty = EXCLUDED.max_qty, \
+             custom_field_name = EXCLUDED.custom_field_name, \
+             custom_field_regex = EXCLUDED.custom_field_regex, \
+             custom_field_maxlen = EXCLUDED.custom_field_maxlen, \
              allow_bulk = EXCLUDED.allow_bulk, \
              api_provider = EXCLUDED.api_provider, api_service_id = EXCLUDED.api_service_id, api_type = EXCLUDED.api_type, \
              last_synced_at = NOW()"
@@ -1395,6 +1398,9 @@ async fn sync_ceirgo_services(
         .bind(&svc.info)
         .bind(svc.min_qty)
         .bind(&svc.max_qty)
+        .bind(&svc.custom_field_name)
+        .bind(&svc.custom_field_regex)
+        .bind(&svc.custom_field_maxlen)
         .bind(svc.allow_bulk)
         .bind(&svc.api_service_id)
         .bind(&svc.api_type)

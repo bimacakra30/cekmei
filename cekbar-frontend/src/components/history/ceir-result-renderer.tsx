@@ -1,6 +1,16 @@
-import { Globe } from "lucide-react";
+import { useState } from "react";
+import { Check, Copy, Globe, Loader2, AlertCircle } from "lucide-react";
 import { formatRupiah } from "@/lib/utils";
-import { isStatusMapData, unwrapCeirgoResult } from "@/lib/ceir-helpers";
+import {
+  formatDhruPlainText,
+  getDhruValueTone,
+  isDhruItems,
+  isStatusMapData,
+  parseDhruResultText,
+  unwrapCeirgoResult,
+  type DhruItemData,
+  type DhruValueTone,
+} from "@/lib/ceir-helpers";
 
 type CeirResults = {
   provider?: string;
@@ -38,6 +48,20 @@ export function CeirResultRenderer({ results }: { results: CeirResults }) {
   const result = results.result;
 
   if (result === null || result === undefined) {
+    const st = (results.status ?? "").toLowerCase();
+    if (results.provider === "ceirgo" && (st === "processing" || st === "pending" || st === "paid")) {
+      return (
+        <div className="flex items-start gap-3 p-4 rounded-xl bg-blue-500/5 border border-blue-500/20">
+          <Loader2 size={18} className="text-blue-500 animate-spin shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="text-sm font-semibold text-foreground">Sedang memproses di server...</p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Hasil akan muncul otomatis di layar ini begitu selesai diproses, tanpa perlu refresh.
+            </p>
+          </div>
+        </div>
+      );
+    }
     return (
       <p className="text-[11px] text-muted-foreground">Hasil belum tersedia</p>
     );
@@ -359,6 +383,165 @@ function BeaCukaiResult({
   );
 }
 
+function DhruResult({ items }: { items: DhruItemData[] }) {
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+
+  const handleCopy = async (item: DhruItemData, idx: number) => {
+    const text = formatDhruPlainText(item);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx((prev) => (prev === idx ? null : prev)), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const statusPill = (rawStatus?: string | null) => {
+    const u = (rawStatus ?? "SUCCESS").trim().toUpperCase();
+    if (u === "SUCCESS" || u === "COMPLETED") {
+      return {
+        label: "SELESAI",
+        cls: "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20",
+        spinning: false,
+      };
+    }
+    if (u === "PROCESSING" || u === "PENDING" || u === "PAID") {
+      return {
+        label: "DIPROSES",
+        cls: "text-blue-700 dark:text-blue-400 bg-blue-500/10 border border-blue-500/20",
+        spinning: true,
+      };
+    }
+    if (u === "FAILED" || u === "ERROR" || u === "CANCELLED" || u === "REJECTED") {
+      return {
+        label: "GAGAL",
+        cls: "text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/20",
+        spinning: false,
+      };
+    }
+    return {
+      label: u,
+      cls: "text-muted-foreground bg-muted border border-border",
+      spinning: false,
+    };
+  };
+
+  const valueToneClass: Record<DhruValueTone, string> = {
+    emerald: "text-emerald-700 dark:text-emerald-400 font-semibold",
+    red: "text-red-600 dark:text-red-400 font-semibold",
+    amber: "text-amber-700 dark:text-amber-400 font-semibold",
+    default: "text-foreground font-medium",
+  };
+
+  return (
+    <div className="space-y-3">
+      {items.map((item, idx) => {
+        const identifier = String(item.identifier ?? item.imei ?? `#${idx + 1}`).trim();
+        const isNumericImei = /^\d{15}$/.test(identifier);
+        const pill = statusPill(item.status);
+        const fields = parseDhruResultText(item.result);
+        const messageText =
+          typeof item.message === "string" && item.message.trim().length > 0
+            ? item.message.trim()
+            : null;
+        const isFailed = pill.label === "GAGAL";
+        const isProcessing = pill.label === "DIPROSES";
+        const canCopy = fields.length > 0 || Boolean(messageText);
+
+        return (
+          <div key={idx} className="bg-card border border-border rounded-xl overflow-hidden">
+            <div className="px-3.5 py-2.5 bg-muted/30 border-b border-border flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-background border border-border text-muted-foreground shrink-0">
+                  {isNumericImei ? "IMEI" : "SN"}
+                </span>
+                <span className="text-xs sm:text-sm font-mono font-semibold text-foreground truncate">
+                  {identifier}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {canCopy && !isProcessing && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(item, idx)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-lg border border-border bg-background hover:bg-muted text-foreground transition-colors cursor-pointer"
+                  >
+                    {copiedIdx === idx ? (
+                      <>
+                        <Check size={12} className="text-emerald-600 dark:text-emerald-400" />
+                        Disalin
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={12} className="text-muted-foreground" />
+                        Salin
+                      </>
+                    )}
+                  </button>
+                )}
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full ${pill.cls}`}
+                >
+                  {pill.spinning && <Loader2 size={11} className="animate-spin shrink-0" />}
+                  {pill.label}
+                </span>
+              </div>
+            </div>
+
+            {fields.length > 0 ? (
+              <div className="divide-y divide-border/60">
+                {fields.map((field, fi) => {
+                  const tone = getDhruValueTone(field.key, field.value);
+                  if (!field.key) {
+                    return (
+                      <div key={fi} className="px-3.5 py-2 text-xs text-foreground break-words">
+                        {field.value}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      key={fi}
+                      className="px-3.5 py-2 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-0.5 sm:gap-4 text-xs"
+                    >
+                      <span className="text-muted-foreground shrink-0">{field.key}</span>
+                      <span className={`sm:text-right break-words font-mono sm:font-sans ${valueToneClass[tone]}`}>
+                        {field.value}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : isProcessing ? (
+              <div className="px-3.5 py-3 flex items-center gap-2.5 text-xs text-muted-foreground">
+                <Loader2 size={14} className="text-blue-500 animate-spin shrink-0" />
+                <span>{messageText ?? "Sedang memproses pengecekan perangkat di server..."}</span>
+              </div>
+            ) : isFailed ? (
+              <div className="px-3.5 py-3 flex items-start gap-2 text-xs text-red-600 dark:text-red-400 bg-red-50/50 dark:bg-red-950/15">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{messageText ?? "Pengecekan gagal diproses untuk perangkat ini."}</span>
+              </div>
+            ) : (
+              <div className="px-3.5 py-3 text-xs text-muted-foreground">
+                {messageText ?? "Hasil belum tersedia"}
+              </div>
+            )}
+
+            {fields.length > 0 && messageText && isFailed && (
+              <div className="px-3.5 py-2.5 border-t border-border/60 bg-red-50/50 dark:bg-red-950/15 text-xs text-red-600 dark:text-red-400">
+                {messageText}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function CeirgoResult({ result }: { result: unknown }) {
   const unwrapped = unwrapCeirgoResult(result);
 
@@ -376,6 +559,11 @@ function CeirgoResult({ result }: { result: unknown }) {
     )
   ) {
     return <HistoryResult result={unwrapped} />;
+  }
+
+  // 2b. DHRU / Sickw canonical items: [{ identifier, status, result (HTML/text), message }]
+  if (isDhruItems(unwrapped)) {
+    return <DhruResult items={unwrapped} />;
   }
 
   // 3. Array of IMEI result objects: [{ imei, status, ... }]
@@ -397,14 +585,16 @@ function CeirgoResult({ result }: { result: unknown }) {
       return "text-muted-foreground bg-muted border border-border";
     };
 
+    const hiddenKeys = new Set(["imei", "identifier", "device", "status", "provider_order_id", "raw"]);
+
     return (
       <div className="space-y-2">
         {(unwrapped as Record<string, unknown>[]).map((item, idx) => {
-          const imei = String(item.imei ?? item.device ?? `#${idx + 1}`);
+          const imei = String(item.imei ?? item.identifier ?? item.device ?? `#${idx + 1}`);
           const status = item.status != null ? String(item.status) : null;
           const isRoamerStatus = status?.trim().toUpperCase() === "ROAMER";
           const extras = Object.entries(item).filter(
-            ([k, v]) => !["imei", "status"].includes(k) && v !== null && v !== undefined && v !== ""
+            ([k, v]) => !hiddenKeys.has(k) && v !== null && v !== undefined && v !== ""
           );
           return (
             <div key={idx} className="bg-card border border-border rounded-xl px-3.5 py-3 space-y-1.5">

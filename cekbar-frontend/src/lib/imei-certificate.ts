@@ -1,10 +1,14 @@
 import { formatDate } from "@/lib/utils";
 import {
   getCeirSectionLabel,
+  getDhruValueTone,
   isCeirResults,
+  isDhruItems,
   isStatusMapData,
+  parseDhruResultText,
   unwrapCeirgoResult,
   type CeirResultsData,
+  type DhruValueTone,
   type OrderResult,
 } from "@/lib/ceir-helpers";
 import { saveImageBlob } from "@/lib/save-image";
@@ -26,11 +30,18 @@ type HistoryTableRow = {
   note: string;
 };
 
+type DetailTableRow = {
+  key: string | null;
+  value: string;
+  tone: DhruValueTone;
+};
+
 type ParsedRow = {
   imei: string;
   badgeText: string;
   tone: "emerald" | "red" | "amber" | "slate";
   sublines: string[];
+  detailRows?: DetailTableRow[];
   historyTable?: {
     rows: HistoryTableRow[];
     overflowCount: number;
@@ -91,7 +102,33 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
             });
           }
         }
+      } else if (isDhruItems(unwrapped)) {
+        for (const item of unwrapped) {
+          const id = String(item.identifier ?? item.imei ?? "-").trim();
+          const rawStatus = String(item.status ?? order.status ?? "SUCCESS").trim();
+          const parsed = parseDhruResultText(item.result);
+          const detailRows: DetailTableRow[] = parsed.slice(0, 24).map((f) => ({
+            key: f.key,
+            value: f.value,
+            tone: getDhruValueTone(f.key, f.value),
+          }));
+          if (detailRows.length === 0 && typeof item.message === "string" && item.message.trim()) {
+            detailRows.push({
+              key: "Catatan",
+              value: item.message.trim(),
+              tone: rawStatus.toUpperCase() === "FAILED" ? "red" : "default",
+            });
+          }
+          rows.push({
+            imei: id,
+            badgeText: formatStatusBadge(rawStatus),
+            tone: toneForStatus(rawStatus),
+            sublines: [],
+            detailRows,
+          });
+        }
       } else if (Array.isArray(unwrapped)) {
+        const hiddenKeys = new Set(["imei", "identifier", "device", "status", "provider_order_id", "raw"]);
         for (const raw of unwrapped) {
           if (!raw || typeof raw !== "object") continue;
           const item = raw as Record<string, unknown>;
@@ -122,11 +159,11 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
             const status = String(item.status ?? order.status ?? "SELESAI");
             const sub: string[] = [];
             for (const [k, v] of Object.entries(item)) {
-              if (["imei", "status"].includes(k) || v == null || v === "") continue;
+              if (hiddenKeys.has(k) || v == null || v === "") continue;
               sub.push(`${k.replace(/_/g, " ")}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`);
             }
             rows.push({
-              imei: String(item.imei ?? "-"),
+              imei: String(item.imei ?? item.identifier ?? item.device ?? "-"),
               badgeText: formatStatusBadge(status),
               tone: toneForStatus(status),
               sublines: sub.slice(0, 4),
@@ -396,10 +433,14 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
   });
 
   // Dynamic per-IMEI row height (generous portrait typography)
+  const detailRowH = 40;
   const rowHeights = rows.map((r, idx) => {
     const mt = measuredTables[idx];
     if (mt) {
       return 134 + mt.totalTableH + 24;
+    }
+    if (r.detailRows && r.detailRows.length > 0) {
+      return 134 + r.detailRows.length * detailRowH + 24;
     }
     return 136 + (r.sublines.length > 0 ? r.sublines.length * 34 + 26 : 0);
   });
@@ -601,7 +642,8 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
     ctx.font = "700 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(`IMEI #${i + 1}`, contentX + 28, curY + 40);
+    const idPrefix = /^\d{15}$/.test(r.imei.trim()) ? "IMEI" : "SN";
+    ctx.fillText(`${idPrefix} #${i + 1}`, contentX + 28, curY + 40);
 
     ctx.font = "800 19px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
     const badgeW = ctx.measureText(r.badgeText).width + 40;
@@ -764,6 +806,67 @@ export async function generateImeiCertificateBlob(order: CertificateOrderInput):
       ctx.restore();
 
       // Table outer crisp border
+      drawRoundedRect(ctx, tableX, tableY, tableW, tableH, 12);
+      ctx.strokeStyle = "#E2E8F0";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (r.detailRows && r.detailRows.length > 0) {
+      const tableX = contentX + 26;
+      const tableY = curY + 132;
+      const tableH = r.detailRows.length * detailRowH;
+      const keyColW = 240;
+      const valColW = tableW - keyColW - 36;
+      const toneColor: Record<DhruValueTone, string> = {
+        emerald: "#047857",
+        red: "#B91C1C",
+        amber: "#B45309",
+        default: "#0F172A",
+      };
+
+      ctx.save();
+      drawRoundedRect(ctx, tableX, tableY, tableW, tableH, 12);
+      ctx.clip();
+
+      r.detailRows.forEach((dr, dIdx) => {
+        const rowY = tableY + dIdx * detailRowH;
+        ctx.fillStyle = dIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+        ctx.fillRect(tableX, rowY, tableW, detailRowH);
+
+        if (dIdx > 0) {
+          ctx.strokeStyle = "#F1F5F9";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(tableX, rowY);
+          ctx.lineTo(tableX + tableW, rowY);
+          ctx.stroke();
+        }
+
+        const midY = rowY + detailRowH / 2;
+        ctx.textBaseline = "middle";
+
+        if (dr.key) {
+          ctx.fillStyle = "#64748B";
+          ctx.font = "600 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+          ctx.textAlign = "left";
+          ctx.fillText(truncateText(ctx, dr.key, keyColW - 12), tableX + 16, midY);
+
+          ctx.fillStyle = toneColor[dr.tone];
+          ctx.font =
+            dr.tone === "default"
+              ? "600 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+              : "700 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+          ctx.textAlign = "right";
+          ctx.fillText(truncateText(ctx, dr.value, valColW), tableX + tableW - 16, midY);
+        } else {
+          ctx.fillStyle = toneColor[dr.tone];
+          ctx.font = "600 16px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+          ctx.textAlign = "left";
+          ctx.fillText(truncateText(ctx, dr.value, tableW - 32), tableX + 16, midY);
+        }
+      });
+
+      ctx.restore();
+
       drawRoundedRect(ctx, tableX, tableY, tableW, tableH, 12);
       ctx.strokeStyle = "#E2E8F0";
       ctx.lineWidth = 1.5;

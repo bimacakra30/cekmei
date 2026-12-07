@@ -40,6 +40,13 @@ export function isValidIMEI(imei: string): boolean {
 }
 
 /**
+ * Validasi IMEI atau Serial Number Apple (8–18 karakter alfanumerik)
+ */
+export function isValidGsmIdentifier(value: string): boolean {
+  return /^[A-Za-z0-9]{8,18}$/.test(value.trim());
+}
+
+/**
  * Parse teks multi-baris menjadi array IMEI, filter hanya yang valid
  */
 export function parseIMEIList(text: string): {
@@ -47,13 +54,28 @@ export function parseIMEIList(text: string): {
   valid: string[];
   invalid: string[];
 } {
+  return parseIdentifierList(text, false);
+}
+
+/**
+ * Parse teks multi-baris menjadi array IMEI (atau IMEI / Serial Number untuk GSM)
+ */
+export function parseIdentifierList(
+  text: string,
+  allowSerialNumber: boolean,
+): {
+  all: string[];
+  valid: string[];
+  invalid: string[];
+} {
   const lines = text
     .split("\n")
-    .map((l) => l.trim())
+    .map((l) => (allowSerialNumber ? l.trim().toUpperCase() : l.trim()))
     .filter((l) => l.length > 0);
 
-  const valid = [...new Set(lines.filter(isValidIMEI))];
-  const invalid = lines.filter((l) => !isValidIMEI(l));
+  const check = allowSerialNumber ? isValidGsmIdentifier : isValidIMEI;
+  const valid = [...new Set(lines.filter(check))];
+  const invalid = lines.filter((l) => !check(l));
 
   return { all: lines, valid, invalid };
 }

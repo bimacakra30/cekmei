@@ -8,7 +8,7 @@ RUN mkdir src && echo "fn main(){}" > src/main.rs && cargo build --release && rm
 
 COPY src ./src
 COPY migrations ./migrations
-RUN touch src/main.rs && cargo build --release
+RUN sed -i 's/\r$//' migrations/*.sql && touch src/main.rs && cargo build --release
 
 # ── Runtime stage ───────────────────────────────────────────────────
 FROM debian:bookworm-slim

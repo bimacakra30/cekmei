@@ -4,7 +4,7 @@ import { Search, ChevronLeft, ChevronRight, Loader2, ExternalLink, X, Eye, Downl
 import { formatRupiah, formatDate } from "@/lib/utils";
 import { statusConfig, getStatusNoteStyle } from "@/lib/status-config";
 import { CeirResultRenderer } from "./ceir-result-renderer";
-import { CeirResultsData, OrderResult, isCeirResults, getCeirSectionLabel, extractStatusMap, StatusCatatan } from "@/lib/ceir-helpers";
+import { CeirResultsData, OrderResult, isCeirResults, isCeirFailureResult, formatUserFriendlyError, getCeirSectionLabel, extractStatusMap, StatusCatatan } from "@/lib/ceir-helpers";
 import { downloadImeiCertificatePng, shareImeiCertificatePng } from "@/lib/imei-certificate";
 import { useOrderHistory } from "@/hooks/use-order-history";
 import { Link } from "react-router-dom";
@@ -135,6 +135,7 @@ function DetailModal({
   }, [onClose]);
 
   const hasCeirResults = Boolean(currentOrder.results && isCeirResults(currentOrder.results));
+  const hasCeirFailureBox = Boolean(currentOrder.results && isCeirFailureResult(currentOrder.results));
   const ceirData = hasCeirResults ? (currentOrder.results as CeirResultsData) : null;
   const serviceId = ceirData?.service_id;
   const statusMap = !isRoamer ? extractStatusMap(ceirData) : null;
@@ -257,10 +258,14 @@ function DetailModal({
             </div>
           )}
 
-          {!isRoamer && currentOrder.statusNote && (() => {
+          {!isRoamer && currentOrder.statusNote && !(currentOrder.status === "FAILED" && hasCeirFailureBox) && (() => {
             const noteTheme = getStatusNoteStyle(currentOrder.status);
             const NoteIcon = noteTheme.icon;
-            const noteTitle = currentOrder.status === "FAILED" ? "Gagal" : "Catatan";
+            const noteTitle = currentOrder.status === "FAILED" ? "Gagal Diproses" : "Catatan";
+            const noteBody =
+              currentOrder.status === "FAILED"
+                ? formatUserFriendlyError(currentOrder.statusNote)
+                : currentOrder.statusNote;
             return (
               <div className={`flex gap-3 p-3.5 border rounded-xl ${noteTheme.box}`}>
                 <NoteIcon
@@ -272,7 +277,7 @@ function DetailModal({
                     {noteTitle}
                   </p>
                   <p className={`text-sm leading-relaxed font-medium ${noteTheme.textClass}`}>
-                    {currentOrder.statusNote}
+                    {noteBody}
                   </p>
                 </div>
               </div>

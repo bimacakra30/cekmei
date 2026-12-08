@@ -3,6 +3,7 @@ import { Check, Copy, Globe, Loader2, AlertCircle } from "lucide-react";
 import { formatRupiah } from "@/lib/utils";
 import {
   formatDhruPlainText,
+  formatUserFriendlyError,
   getDhruValueTone,
   isDhruItems,
   isStatusMapData,
@@ -33,13 +34,16 @@ export function CeirResultRenderer({ results }: { results: CeirResults }) {
   const errText = results.error || results.error_message;
   if (results.error || (results.provider === "ceirgo" && results.status === "failed" && errText)) {
     return (
-      <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 rounded-lg px-3 py-2.5">
-        <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-          Gagal: {errText}
-        </p>
-        {results.errorCode && (
-          <p className="text-[10px] text-red-500/70 mt-0.5 font-mono">{results.errorCode}</p>
-        )}
+      <div className="flex gap-3 p-3.5 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 rounded-xl">
+        <AlertCircle size={16} className="text-red-500 shrink-0 mt-0.5" />
+        <div>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400 mb-0.5">
+            Gagal Diproses
+          </p>
+          <p className="text-sm leading-relaxed font-medium text-red-700 dark:text-red-300">
+            {formatUserFriendlyError(errText)}
+          </p>
+        </div>
       </div>
     );
   }

@@ -38,6 +38,63 @@ export function isCeirResults(results: unknown): results is CeirResultsData {
   return "service_id" in results || ("provider" in results && (results as { provider?: unknown }).provider === "ceirgo");
 }
 
+export function isCeirFailureResult(results: unknown): boolean {
+  if (!isCeirResults(results)) return false;
+  const errText = results.error || results.error_message;
+  return Boolean(
+    results.error || (results.provider === "ceirgo" && results.status === "failed" && errText)
+  );
+}
+
+/**
+ * Translate raw provider/network error codes into clear Indonesian messages for users.
+ */
+export function formatUserFriendlyError(raw?: string | null): string {
+  const cleaned = (raw ?? "")
+    .replace(/^Gagal proses otomatis:\s*/i, "")
+    .replace(/^Gagal:\s*/i, "")
+    .replace(/^\[[A-Z0-9_]+\]\s*/, "")
+    .trim();
+
+  if (!cleaned) {
+    return "Pesanan gagal diproses. Jika sudah dibayar, dana otomatis dikembalikan ke saldo akun Anda.";
+  }
+
+  const lower = cleaned.toLowerCase();
+
+  if (
+    lower.includes("provider_transport_error") ||
+    lower.includes("transport_error") ||
+    lower.includes("connection reset") ||
+    lower.includes("connection refused") ||
+    lower.includes("timed out") ||
+    lower.includes("timeout") ||
+    lower.includes("dns error")
+  ) {
+    return "Koneksi ke server provider sedang gangguan sementara. Dana yang sudah dibayar otomatis dikembalikan ke saldo akun Anda, silakan coba lagi sebentar lagi.";
+  }
+
+  if (
+    lower.includes("service_unavailable") ||
+    lower.includes("upstream") ||
+    lower.includes("502") ||
+    lower.includes("503") ||
+    lower.includes("maintenance")
+  ) {
+    return "Server provider sedang sibuk atau maintenance sementara. Dana yang sudah dibayar otomatis dikembalikan ke saldo akun Anda, silakan coba beberapa menit lagi.";
+  }
+
+  if (lower.includes("insufficient") || lower.includes("saldo ceirgo") || lower.includes("balance")) {
+    return "Layanan sedang mengalami kendala sementara di server. Dana yang sudah dibayar otomatis dikembalikan ke saldo akun Anda, silakan hubungi admin atau coba lagi nanti.";
+  }
+
+  if (lower.includes("invalid_imei") || lower.includes("invalid imei") || lower.includes("invalid serial")) {
+    return "Nomor IMEI / Serial Number ditolak oleh server provider. Mohon periksa kembali nomor perangkat Anda.";
+  }
+
+  return cleaned;
+}
+
 export type DhruParsedField = {
   key: string | null;
   value: string;

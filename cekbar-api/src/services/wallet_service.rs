@@ -179,7 +179,23 @@ pub async fn confirm_topup_payment(
     Ok(true)
 }
 
-/// Idempotently refund a failed `BALANCE`-paid order back to the user's wallet.
+/// Pure eligibility check for auto-refunding a failed order into the user's wallet.
+fn is_order_eligible_for_refund(
+    payment_method: &str,
+    order_status: &str,
+    has_lunas_qris_payment: bool,
+) -> bool {
+    if order_status != "FAILED" {
+        return false;
+    }
+    match payment_method {
+        "BALANCE" => true,
+        "QRIS" => has_lunas_qris_payment,
+        _ => false,
+    }
+}
+
+/// Idempotently refund a failed paid order (`BALANCE` or `LUNAS` `QRIS`) back to the user's wallet.
 /// Safe to call from multiple failure sites (order_processor, webhooks, cron, admin).
 pub async fn refund_order_if_needed(
     state: &Arc<AppState>,
@@ -209,7 +225,19 @@ pub async fn refund_order_if_needed(
         }
     };
 
-    if payment_method != "BALANCE" || status != "FAILED" {
+    let has_lunas_qris = if payment_method == "QRIS" && status == "FAILED" {
+        let paid_cnt: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM payments WHERE order_id = $1 AND status = 'LUNAS'",
+        )
+        .bind(order_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        paid_cnt.0 > 0
+    } else {
+        false
+    };
+
+    if !is_order_eligible_for_refund(&payment_method, &status, has_lunas_qris) {
         tx.rollback().await.ok();
         return Ok(false);
     }
@@ -258,9 +286,17 @@ pub async fn refund_order_if_needed(
         .chars()
         .take(150)
         .collect();
+    let source_suffix = if payment_method == "QRIS" {
+        " (dana QRIS dikembalikan ke saldo)"
+    } else {
+        ""
+    };
     let desc: String = match reason {
-        Some(r) if !r.trim().is_empty() => format!("{} — {}", order_id, r.trim()),
-        _ => format!("{} — Pengembalian otomatis karena pesanan gagal", order_id),
+        Some(r) if !r.trim().is_empty() => format!("{} — {}{}", order_id, r.trim(), source_suffix),
+        _ => format!(
+            "{} — Pengembalian otomatis karena pesanan gagal{}",
+            order_id, source_suffix
+        ),
     }
     .chars()
     .take(255)
@@ -534,5 +570,20 @@ pub async fn admin_adjust_balance_with_source(
             "referenceId": adjust_id,
             "note": note_clean,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refund_eligibility_covers_balance_and_lunas_qris_only() {
+        assert!(is_order_eligible_for_refund("BALANCE", "FAILED", false));
+        assert!(is_order_eligible_for_refund("QRIS", "FAILED", true));
+        assert!(!is_order_eligible_for_refund("QRIS", "FAILED", false));
+        assert!(!is_order_eligible_for_refund("BALANCE", "SUCCESS", false));
+        assert!(!is_order_eligible_for_refund("QRIS", "PROCESSING", true));
+        assert!(!is_order_eligible_for_refund("MANUAL", "FAILED", true));
     }
 }

@@ -388,7 +388,6 @@ export function getStatusCatatan(status: string): StatusCatatanInfo | null {
         type: "error",
         lines: [
           "IMEI perangkat tidak terdaftar di database CEIR dan berisiko tinggi mengalami pemblokiran sinyal.",
-          "Anda masih bisa mendapatkan sinyal dengan melakukan registrasi IMEI melalui Layanan Server di platform kami.",
         ],
       };
     case "UNKNOWN":
@@ -396,7 +395,6 @@ export function getStatusCatatan(status: string): StatusCatatanInfo | null {
         type: "error",
         lines: [
           "IMEI perangkat tidak dikenal atau belum terdaftar di database CEIR dan berisiko tinggi mengalami pemblokiran sinyal.",
-          "Anda masih bisa mendapatkan sinyal dengan melakukan registrasi IMEI melalui Layanan Server di platform kami.",
         ],
       };
     default:
@@ -432,11 +430,11 @@ export function StatusCatatan({ result }: { result: Record<string, string[]> }) 
             className={cn(
               "rounded-xl px-4 py-3.5 border border-l-4 flex items-start gap-3",
               catatan.type === "success" &&
-                "bg-emerald-50/90 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-900/40 border-l-emerald-500",
+              "bg-emerald-50/90 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-900/40 border-l-emerald-500",
               catatan.type === "warning" &&
-                "bg-amber-50/90 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-900/40 border-l-amber-500",
+              "bg-amber-50/90 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-900/40 border-l-amber-500",
               catatan.type === "error" &&
-                "bg-red-50/90 dark:bg-red-950/25 border-red-200/80 dark:border-red-900/40 border-l-red-500",
+              "bg-red-50/90 dark:bg-red-950/25 border-red-200/80 dark:border-red-900/40 border-l-red-500",
             )}
           >
             <Icon

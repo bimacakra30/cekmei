@@ -155,6 +155,28 @@ function parseCertificateRows(order: CertificateOrderInput): { serviceTitle: str
                 overflowCount: Math.max(0, hist.length - MAX_HISTORY_ROWS),
               },
             });
+          } else if ("valid_until" in item) {
+            const status = String(item.status ?? order.status ?? "SELESAI");
+            const validUntil =
+              typeof item.valid_until === "string" && item.valid_until.trim()
+                ? item.valid_until.trim()
+                : null;
+            const isExpired = status.trim().toUpperCase() === "EXPIRED";
+            rows.push({
+              imei: String(item.imei ?? item.identifier ?? "-"),
+              badgeText: formatStatusBadge(status),
+              tone: toneForStatus(status),
+              sublines: [],
+              detailRows: validUntil
+                ? [
+                    {
+                      key: "Aktif Sampai",
+                      value: validUntil,
+                      tone: isExpired ? "red" : "emerald",
+                    },
+                  ]
+                : [],
+            });
           } else {
             const status = String(item.status ?? order.status ?? "SELESAI");
             const sub: string[] = [];

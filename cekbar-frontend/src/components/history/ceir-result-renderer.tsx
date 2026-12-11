@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Copy, Globe, Loader2, AlertCircle } from "lucide-react";
+import { CalendarClock, Check, Copy, Globe, Loader2, AlertCircle } from "lucide-react";
 import { formatRupiah } from "@/lib/utils";
 import {
   formatDhruPlainText,
@@ -286,35 +286,189 @@ function HistoryResult({ result }: { result: unknown }) {
 type ValidityItem = {
   imei: string;
   status: string;
-  valid_until: string | null;
+  valid_until?: string | null;
 };
+
+function parseValidityDate(raw: string): {
+  formattedDate: string;
+  formattedTime: string | null;
+  remainingLabel: string | null;
+  state: "active" | "soon" | "expired";
+} {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2})(?::\d{2})?)?/);
+  if (!match) {
+    return { formattedDate: trimmed, formattedTime: null, remainingLabel: null, state: "active" };
+  }
+
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const timePart = match[4] ?? null;
+
+  const MONTHS_ID = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+  ];
+  const monthLabel = MONTHS_ID[monthIdx] ?? match[2];
+  const formattedDate = `${day} ${monthLabel} ${year}`;
+
+  const parsed = new Date(
+    year,
+    monthIdx,
+    day,
+    timePart ? Number(timePart.slice(0, 2)) : 23,
+    timePart ? Number(timePart.slice(3, 5)) : 59,
+    59
+  );
+
+  if (Number.isNaN(parsed.getTime())) {
+    return { formattedDate, formattedTime: timePart, remainingLabel: null, state: "active" };
+  }
+
+  const diffMs = parsed.getTime() - Date.now();
+  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+
+  if (diffMs < 0) {
+    const ago = Math.max(1, Math.abs(diffDays));
+    return {
+      formattedDate,
+      formattedTime: timePart,
+      remainingLabel: `Berakhir ${ago} hari lalu`,
+      state: "expired",
+    };
+  }
+  if (diffDays === 0) {
+    return {
+      formattedDate,
+      formattedTime: timePart,
+      remainingLabel: "Berakhir hari ini",
+      state: "soon",
+    };
+  }
+  return {
+    formattedDate,
+    formattedTime: timePart,
+    remainingLabel: `Sisa ${diffDays} hari lagi`,
+    state: diffDays <= 14 ? "soon" : "active",
+  };
+}
 
 function ValidityResult({ result }: { result: unknown }) {
   const data = result as ValidityItem[];
 
-  const statusStyle: Record<string, { label: string; color: string; bg: string }> = {
-    ROAMER:       { label: "Roamer Aktif",    color: "text-emerald-600 dark:text-emerald-400", bg: "bg-emerald-500/10" },
-    NOT_ROAMER:   { label: "Bukan Roamer",    color: "text-red-500",                           bg: "bg-red-500/10" },
-    EXPIRED:      { label: "Expired",         color: "text-amber-600 dark:text-amber-400",     bg: "bg-amber-500/10" },
+  const statusStyle: Record<
+    string,
+    { label: string; color: string; bg: string; isRoamer?: boolean }
+  > = {
+    ROAMER: {
+      label: "ROAMER · Mode Turis",
+      color: "text-amber-700 dark:text-amber-400",
+      bg: "bg-amber-500/10 border border-amber-500/25",
+      isRoamer: true,
+    },
+    NOT_ROAMER: {
+      label: "BUKAN ROAMER",
+      color: "text-red-600 dark:text-red-400",
+      bg: "bg-red-500/10 border border-red-500/20",
+    },
+    EXPIRED: {
+      label: "EXPIRED",
+      color: "text-red-600 dark:text-red-400",
+      bg: "bg-red-500/10 border border-red-500/20",
+    },
   };
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2.5">
       {data.map((item, idx) => {
-        const style = statusStyle[item.status] ?? { label: item.status, color: "text-muted-foreground", bg: "bg-muted" };
+        const key = (item.status ?? "").trim().toUpperCase();
+        const style = statusStyle[key] ?? {
+          label: key || "SELESAI",
+          color: "text-muted-foreground",
+          bg: "bg-muted border border-border",
+        };
+        const validUntil = typeof item.valid_until === "string" && item.valid_until.trim() ? item.valid_until.trim() : null;
+        const parsed = validUntil ? parseValidityDate(validUntil) : null;
+        const effectiveState = key === "EXPIRED" ? "expired" : parsed?.state ?? "active";
+
+        const highlightTheme =
+          effectiveState === "expired"
+            ? {
+                box: "bg-red-50/90 dark:bg-red-950/25 border-red-200 dark:border-red-900/40",
+                icon: "bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400",
+                label: "text-red-600/80 dark:text-red-400/90",
+                date: "text-red-700 dark:text-red-300",
+                pill: "bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/50",
+              }
+            : effectiveState === "soon"
+              ? {
+                  box: "bg-amber-50/90 dark:bg-amber-950/25 border-amber-200 dark:border-amber-900/40",
+                  icon: "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400",
+                  label: "text-amber-700/80 dark:text-amber-400/90",
+                  date: "text-amber-900 dark:text-amber-200",
+                  pill: "bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/50",
+                }
+              : {
+                  box: "bg-emerald-50/90 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/40",
+                  icon: "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-400",
+                  label: "text-emerald-700/80 dark:text-emerald-400/90",
+                  date: "text-emerald-900 dark:text-emerald-200",
+                  pill: "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50",
+                };
+
         return (
-          <div key={idx} className="flex items-center gap-3 bg-card border border-border rounded-lg px-3 py-2.5">
-            <span className="text-[11px] font-mono text-muted-foreground shrink-0">{item.imei}</span>
-            <div className="flex items-center gap-2 ml-auto">
-              {item.valid_until && (
-                <span className="text-[10px] text-muted-foreground">
-                  Valid s/d: <span className="font-mono">{item.valid_until}</span>
-                </span>
-              )}
-              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${style.color} ${style.bg}`}>
+          <div key={idx} className="bg-card border border-border rounded-xl p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs sm:text-sm font-mono font-semibold text-foreground">
+                {item.imei}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${style.color} ${style.bg}`}
+              >
+                {style.isRoamer && <Globe size={12} className="shrink-0" />}
                 {style.label}
               </span>
             </div>
+
+            {validUntil && parsed ? (
+              <div
+                className={`rounded-xl border px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${highlightTheme.box}`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${highlightTheme.icon}`}
+                  >
+                    <CalendarClock size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className={`text-[10px] font-bold uppercase tracking-wider ${highlightTheme.label}`}>
+                      Aktif Sampai (Valid Until)
+                    </p>
+                    <p className={`text-base sm:text-lg font-extrabold tracking-tight leading-snug ${highlightTheme.date}`}>
+                      {parsed.formattedDate}
+                      {parsed.formattedTime && (
+                        <span className="text-sm font-semibold opacity-85"> · {parsed.formattedTime}</span>
+                      )}
+                    </p>
+                    <p className="text-[11px] font-mono text-muted-foreground mt-0.5">
+                      {validUntil}
+                    </p>
+                  </div>
+                </div>
+                {parsed.remainingLabel && (
+                  <span
+                    className={`inline-flex self-start sm:self-center items-center text-xs font-bold px-2.5 py-1 rounded-full border shrink-0 ${highlightTheme.pill}`}
+                  >
+                    {parsed.remainingLabel}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground border-t border-border/60 pt-2">
+                Tidak ada tanggal masa aktif Roamer tercatat.
+              </p>
+            )}
           </div>
         );
       })}
@@ -568,6 +722,17 @@ function CeirgoResult({ result }: { result: unknown }) {
   // 2b. DHRU / Sickw canonical items: [{ identifier, status, result (HTML/text), message }]
   if (isDhruItems(unwrapped)) {
     return <DhruResult items={unwrapped} />;
+  }
+
+  // 2c. Validity / Masa Aktif array: [{ imei, status, valid_until }]
+  if (
+    Array.isArray(unwrapped) &&
+    unwrapped.length > 0 &&
+    unwrapped.every(
+      (x) => x && typeof x === "object" && "imei" in x && "valid_until" in x
+    )
+  ) {
+    return <ValidityResult result={unwrapped} />;
   }
 
   // 3. Array of IMEI result objects: [{ imei, status, ... }]

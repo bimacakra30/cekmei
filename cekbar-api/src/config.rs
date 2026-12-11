@@ -28,6 +28,9 @@ pub struct AppConfig {
     pub telegram_bot_token: String,
     pub telegram_chat_id: String,
     pub telegram_webhook_secret: String,
+
+    // Google OAuth (Sign In With Google — optional until GOOGLE_CLIENT_ID is set)
+    pub google_client_id: String,
 }
 
 impl AppConfig {
@@ -56,6 +59,8 @@ impl AppConfig {
             telegram_bot_token: env_or("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id: env_or("TELEGRAM_CHAT_ID", ""),
             telegram_webhook_secret: env_or("TELEGRAM_WEBHOOK_SECRET", "cekbar_tg_webhook_secret_2026"),
+
+            google_client_id: env_or("GOOGLE_CLIENT_ID", ""),
         }
     }
 }

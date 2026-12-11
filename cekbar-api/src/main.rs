@@ -18,6 +18,7 @@ mod utils;
 use config::AppConfig;
 use middleware::rate_limit::RateLimiter;
 use services::ceirgo_client::CeirgoClient;
+use services::google_oauth::GoogleOAuthVerifier;
 use services::gopay_client::GopayClient;
 use services::mailer::Mailer;
 use services::telegram::TelegramNotifier;
@@ -40,6 +41,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub mailer: Mailer,
     pub ceirgo: CeirgoClient,
+    pub google_oauth: GoogleOAuthVerifier,
     pub gopay: GopayClient,
     pub telegram: TelegramNotifier,
     pub order_events: tokio::sync::broadcast::Sender<OrderUpdateEvent>,
@@ -116,6 +118,7 @@ async fn main() {
 
     let mailer = Mailer::new(&config);
     let ceirgo = CeirgoClient::new(&config);
+    let google_oauth = GoogleOAuthVerifier::new(&config.google_client_id);
     let gopay = GopayClient::new(&config);
     let telegram = TelegramNotifier::new(&config.telegram_bot_token, &config.telegram_chat_id);
     let (order_events, _) = tokio::sync::broadcast::channel(256);
@@ -124,6 +127,7 @@ async fn main() {
         db: pool.clone(),
         mailer,
         ceirgo,
+        google_oauth,
         gopay,
         telegram,
         order_events,

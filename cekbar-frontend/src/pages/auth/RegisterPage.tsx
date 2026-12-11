@@ -16,6 +16,11 @@ import {
   User,
 } from "lucide-react";
 import { CekbarLogo, CekbarIcon } from "@/components/ui/cekbar-logo";
+import {
+  GoogleCompleteRegistrationCard,
+  GoogleSignInButton,
+  type GooglePendingRegistration,
+} from "@/components/auth/google-auth-section";
 import { useRedirectIfLoggedIn } from "@/hooks/use-redirect-if-logged-in";
 
 export default function RegisterPage() {
@@ -30,6 +35,7 @@ export default function RegisterPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
   const [verified, setVerified] = useState(false);
+  const [googlePending, setGooglePending] = useState<GooglePendingRegistration | null>(null);
 
   const [otpStep, setOtpStep] = useState(false);
   const [registeredEmail, setRegisteredEmail] = useState("");
@@ -235,12 +241,16 @@ export default function RegisterPage() {
             <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-700 ring-1 ring-blue-100">
               <UserPlus size={22} strokeWidth={2.1} />
             </div>
-            <p className="text-sm font-semibold text-blue-700">Bergabung dengan Cekbar</p>
+            <p className="text-sm font-semibold text-blue-700">
+              {googlePending ? "Satu langkah lagi" : "Bergabung dengan Cekbar"}
+            </p>
             <h2 className="mt-1.5 text-[1.75rem] font-bold tracking-[-0.04em] text-slate-900 sm:text-[2rem]">
-              Buat akun baru
+              {googlePending ? "Lengkapi Nomor WhatsApp" : "Buat akun baru"}
             </h2>
             <p className="mt-1.5 text-sm leading-6 text-slate-500">
-              Isi detail berikut untuk mulai menggunakan platform.
+              {googlePending
+                ? "Masukkan nomor WhatsApp aktif untuk mengaktifkan akun Cekbar Anda."
+                : "Daftar cepat dengan Google atau isi form berikut."}
             </p>
           </div>
 
@@ -322,7 +332,25 @@ export default function RegisterPage() {
                 </p>
               </div>
             </div>
+          ) : googlePending ? (
+            <GoogleCompleteRegistrationCard
+              pending={googlePending}
+              onCancel={() => {
+                setGooglePending(null);
+                setError("");
+              }}
+            />
           ) : (
+            <>
+            <GoogleSignInButton
+              mode="register"
+              onPendingRegistration={(pending) => {
+                setError("");
+                setGooglePending(pending);
+              }}
+              onError={setError}
+              disabled={loading}
+            />
             <form onSubmit={handleSubmit} className="space-y-3.5">
               {error && (
                 <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm leading-5 text-red-700">
@@ -508,6 +536,7 @@ export default function RegisterPage() {
                 )}
               </button>
             </form>
+            </>
           )}
 
           {!success && (

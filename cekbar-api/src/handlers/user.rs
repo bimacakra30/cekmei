@@ -5,6 +5,7 @@ use serde_json::json;
 
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::CurrentUser;
+use crate::services::google_oauth::has_usable_password;
 use crate::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -18,15 +19,15 @@ async fn get_profile(
     State(state): State<Arc<AppState>>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
-    let row: Option<(i32, String, String, String, String, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
-        "SELECT id, nama, username, email, no_hp, role, created_at, last_login_at FROM users WHERE id = $1 LIMIT 1"
+    let row: Option<(i32, String, String, String, String, String, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT id, nama, username, email, no_hp, password, role, created_at, last_login_at FROM users WHERE id = $1 LIMIT 1"
     )
     .bind(user.id)
     .fetch_optional(&state.db)
     .await?;
 
     match row {
-        Some((id, nama, username, email, no_hp, role, created_at, last_login_at)) => {
+        Some((id, nama, username, email, no_hp, password_hash, role, created_at, last_login_at)) => {
             Ok(Json(json!({
                 "id": id,
                 "nama": nama,
@@ -34,6 +35,7 @@ async fn get_profile(
                 "email": email,
                 "no_hp": no_hp,
                 "role": role,
+                "has_password": has_usable_password(&password_hash),
                 "created_at": created_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
                 "last_login_at": last_login_at.map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
             })))
@@ -147,7 +149,7 @@ async fn update_profile(
 
 #[derive(Deserialize)]
 struct ChangePasswordBody {
-    #[serde(rename = "currentPassword")]
+    #[serde(rename = "currentPassword", default)]
     current_password: String,
     #[serde(rename = "newPassword")]
     new_password: String,
@@ -161,8 +163,8 @@ async fn change_password(
     user: CurrentUser,
     Json(body): Json<ChangePasswordBody>,
 ) -> AppResult<Json<serde_json::Value>> {
-    if body.current_password.is_empty() || body.new_password.is_empty() || body.confirm_password.is_empty() {
-        return Err(AppError::BadRequest("Semua field wajib diisi".into()));
+    if body.new_password.is_empty() || body.confirm_password.is_empty() {
+        return Err(AppError::BadRequest("Password baru dan konfirmasi wajib diisi".into()));
     }
 
     if body.new_password.len() < 6 {
@@ -181,10 +183,16 @@ async fn change_password(
     .await?;
 
     let (stored_hash,) = row.ok_or_else(|| AppError::NotFound("User tidak ditemukan".into()))?;
+    let already_has_password = has_usable_password(&stored_hash);
 
-    // Verify old password (support bcrypt + argon2)
-    if !crate::middleware::auth::verify_password(&body.current_password, &stored_hash) {
-        return Err(AppError::BadRequest("Password lama salah".into()));
+    if already_has_password {
+        if body.current_password.is_empty() {
+            return Err(AppError::BadRequest("Password saat ini wajib diisi".into()));
+        }
+        // Verify old password (support bcrypt + argon2)
+        if !crate::middleware::auth::verify_password(&body.current_password, &stored_hash) {
+            return Err(AppError::BadRequest("Password lama salah".into()));
+        }
     }
 
     // Hash new password with argon2
@@ -197,5 +205,11 @@ async fn change_password(
         .execute(&state.db)
         .await?;
 
-    Ok(Json(json!({ "message": "Password berhasil diubah" })))
+    let msg = if already_has_password {
+        "Password berhasil diubah"
+    } else {
+        "Password berhasil diatur. Sekarang Anda juga bisa masuk menggunakan email/username dan password."
+    };
+
+    Ok(Json(json!({ "message": msg, "has_password": true })))
 }

@@ -9,6 +9,7 @@ type ProfileData = {
   email: string;
   no_hp: string;
   role: string;
+  has_password?: boolean;
   created_at: string;
   last_login_at: string | null;
 };
@@ -73,6 +74,8 @@ export default function ProfilePage() {
     }
   };
 
+  const hasPassword = profile?.has_password !== false;
+
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordMsg(null);
@@ -88,19 +91,26 @@ export default function ProfilePage() {
 
     setPasswordSaving(true);
     try {
+      const payload = hasPassword
+        ? { currentPassword, newPassword, confirmPassword }
+        : { newPassword, confirmPassword };
       const res = await fetch("/api/user/change-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (res.ok) {
-        setPasswordMsg({ type: "success", text: "Password berhasil diubah" });
+        setPasswordMsg({
+          type: "success",
+          text: data.message || (hasPassword ? "Password berhasil diubah" : "Password berhasil diatur"),
+        });
+        setProfile((prev) => (prev ? { ...prev, has_password: true } : prev));
         setCurrentPassword("");
         setNewPassword("");
         setConfirmPassword("");
       } else {
-        setPasswordMsg({ type: "error", text: data.error || "Gagal mengubah password" });
+        setPasswordMsg({ type: "error", text: data.error || "Gagal menyimpan password" });
       }
     } catch {
       setPasswordMsg({ type: "error", text: "Terjadi kesalahan jaringan" });
@@ -222,26 +232,36 @@ export default function ProfilePage() {
         <div className="px-6 py-4 border-b border-border bg-muted/20">
           <div className="flex items-center gap-2.5">
             <Lock size={18} className="text-muted-foreground" />
-            <h2 className="text-sm font-bold text-foreground">Ganti Password</h2>
+            <h2 className="text-sm font-bold text-foreground">
+              {hasPassword ? "Ganti Password" : "Atur Password Akun"}
+            </h2>
           </div>
         </div>
 
         <form onSubmit={handlePasswordChange} className="px-6 py-5 space-y-4">
-          <div>
-            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 block">Password Saat Ini</label>
-            <div className="relative">
-              <input
-                type={showCurrent ? "text" : "password"}
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full pl-4 pr-10 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-colors"
-                required
-              />
-              <button type="button" onClick={() => setShowCurrent(!showCurrent)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-                {showCurrent ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
+          {!hasPassword && (
+            <div className="rounded-xl border border-blue-200 dark:border-blue-900/40 bg-blue-50/70 dark:bg-blue-950/20 px-3.5 py-2.5 text-xs leading-relaxed text-blue-700 dark:text-blue-300">
+              Akun Anda terdaftar melalui Google dan belum memiliki password. Anda bisa langsung mengatur password di bawah ini agar juga dapat masuk menggunakan email/username dan password.
             </div>
-          </div>
+          )}
+
+          {hasPassword && (
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 block">Password Saat Ini</label>
+              <div className="relative">
+                <input
+                  type={showCurrent ? "text" : "password"}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full pl-4 pr-10 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-colors"
+                  required
+                />
+                <button type="button" onClick={() => setShowCurrent(!showCurrent)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                  {showCurrent ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 block">Password Baru</label>
@@ -289,11 +309,11 @@ export default function ProfilePage() {
 
           <button
             type="submit"
-            disabled={passwordSaving || !currentPassword || !newPassword || !confirmPassword}
+            disabled={passwordSaving || (hasPassword && !currentPassword) || !newPassword || !confirmPassword}
             className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
           >
             {passwordSaving && <Loader2 size={15} className="animate-spin" />}
-            Ubah Password
+            {hasPassword ? "Ubah Password" : "Simpan Password"}
           </button>
         </form>
       </div>

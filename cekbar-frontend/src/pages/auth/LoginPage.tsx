@@ -12,6 +12,11 @@ import {
   Lock,
 } from "lucide-react";
 import { CekbarLogo, CekbarIcon } from "@/components/ui/cekbar-logo";
+import {
+  GoogleCompleteRegistrationCard,
+  GoogleSignInButton,
+  type GooglePendingRegistration,
+} from "@/components/auth/google-auth-section";
 import { useRedirectIfLoggedIn } from "@/hooks/use-redirect-if-logged-in";
 import { refreshAuth } from "@/hooks/use-auth";
 
@@ -22,6 +27,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googlePending, setGooglePending] = useState<GooglePendingRegistration | null>(null);
 
   useRedirectIfLoggedIn();
 
@@ -148,14 +154,38 @@ export default function LoginPage() {
             <div className="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-700 ring-1 ring-blue-100">
               <LogIn size={22} strokeWidth={2.1} />
             </div>
-            <p className="text-sm font-semibold text-blue-700">Selamat datang kembali</p>
+            <p className="text-sm font-semibold text-blue-700">
+              {googlePending ? "Satu langkah lagi" : "Selamat datang kembali"}
+            </p>
             <h2 className="mt-1.5 text-[1.9rem] font-bold tracking-[-0.04em] text-slate-900 sm:text-[2.15rem]">
-              Masuk ke akun Anda
+              {googlePending ? "Lengkapi Nomor WhatsApp" : "Masuk ke akun Anda"}
             </h2>
             <p className="mt-2 text-sm leading-6 text-slate-500">
-              Masuk menggunakan email atau username Anda.
+              {googlePending
+                ? "Masukkan nomor WhatsApp aktif untuk mengaktifkan akun Cekbar Anda."
+                : "Masuk menggunakan akun Google, email, atau username Anda."}
             </p>
           </div>
+
+          {googlePending ? (
+            <GoogleCompleteRegistrationCard
+              pending={googlePending}
+              onCancel={() => {
+                setGooglePending(null);
+                setError("");
+              }}
+            />
+          ) : (
+          <>
+          <GoogleSignInButton
+            mode="login"
+            onPendingRegistration={(pending) => {
+              setError("");
+              setGooglePending(pending);
+            }}
+            onError={setError}
+            disabled={loading}
+          />
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
@@ -233,6 +263,8 @@ export default function LoginPage() {
               Lupa password?
             </Link>
           </div>
+          </>
+          )}
           <div className="my-6 flex items-center gap-3 text-xs text-slate-400">
             <span className="h-px flex-1 bg-slate-200" />
             <span>Akun Cekbar</span>

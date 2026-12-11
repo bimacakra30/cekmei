@@ -511,6 +511,7 @@ mod tests {
             telegram_bot_token: String::new(),
             telegram_chat_id: String::new(),
             telegram_webhook_secret: String::new(),
+            google_client_id: String::new(),
         };
         let client = CeirgoClient::new(&cfg);
         assert_eq!(client.effective_webhook_secret(), "supersecret999");
